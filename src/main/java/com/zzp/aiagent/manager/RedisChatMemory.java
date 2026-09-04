@@ -94,6 +94,8 @@ public class RedisChatMemory implements ChatMemory {
     }
 
     public List<Message> get(String conversationId, int lastN) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
         int limit = Math.min(lastN, maxMessages);
         String key = key(conversationId);
 
@@ -121,6 +123,8 @@ public class RedisChatMemory implements ChatMemory {
 
     @Override
     public void add(String conversationId, List<Message> messages) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
         if (messages == null || messages.isEmpty()) {
             return;
         }
@@ -148,6 +152,7 @@ public class RedisChatMemory implements ChatMemory {
         // 3. 异步写 PostgreSQL（失败不阻塞）
         CompletableFuture.runAsync(() -> {
             try {
+                com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
                 writeToPostgres(conversationId, records);
             } catch (Exception e) {
                 log.warn("[RedisChatMemory] PG写入失败 conv={}: {}", conversationId, e.getMessage());
@@ -159,12 +164,9 @@ public class RedisChatMemory implements ChatMemory {
 
     @Override
     public void clear(String conversationId) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.deleteByConversation(conversationId);
         redis.delete(key(conversationId));
-        try {
-            historyRepo.deleteByConversation(conversationId);
-        } catch (Exception e) {
-            log.warn("[RedisChatMemory] PG删除失败 conv={}: {}", conversationId, e.getMessage());
-        }
         log.debug("[RedisChatMemory] clear conversationId={}", conversationId);
     }
 
@@ -174,6 +176,8 @@ public class RedisChatMemory implements ChatMemory {
      * 返回会话在 Redis List 中的消息数量（同步，无 PG 回退）。
      */
     public int count(String conversationId) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
         Long size = redis.opsForList().size(key(conversationId));
         return size != null ? size.intValue() : 0;
     }

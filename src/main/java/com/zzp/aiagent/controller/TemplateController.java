@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 @Profile("!test")
-@RestController
+// Retired external controller; Stage D exposes only the /api/v1 contract.
 @RequestMapping("/template")
 @RequiredArgsConstructor
 @Tag(name = "风格模板", description = "系统内置AI生图风格模板")

@@ -74,6 +74,9 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
 
     @Override
     public GalleryPicture save(GalleryPicture picture) {
+        long owner = com.zzp.aiagent.security.UserExecutionContext.requireUserId();
+        if (picture.id() == null) picture = picture.withOwner(owner);
+        if (!Long.valueOf(owner).equals(picture.userId())) throw new com.zzp.aiagent.exception.BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "图片不可访问");
         if (picture.id() != null) {
             return update(picture);
         }
@@ -110,7 +113,7 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
                     pic_height=:picHeight, pic_scale=:picScale, pic_format=:picFormat,
                     pic_color=:picColor, source_type=:sourceType, favorited=:favorited,
                     storage_location=:storageLocation, update_time=now()
-                WHERE id=:id AND is_delete=0
+                WHERE id=:id AND user_id=:actorId AND is_delete=0
                 """;
         String tagsJson;
         try {
@@ -128,8 +131,8 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
     public Optional<GalleryPicture> findById(Long id) {
         try {
             return Optional.ofNullable(jdbc.queryForObject(
-                    "SELECT * FROM gallery_picture WHERE id=:id AND is_delete=0",
-                    new MapSqlParameterSource("id", id), ROW_MAPPER));
+                    "SELECT * FROM gallery_picture WHERE id=:id AND user_id=:actorId AND is_delete=0",
+                    actorParams().addValue("id", id), ROW_MAPPER));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -139,21 +142,21 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
     public List<GalleryPicture> findByIds(List<Long> ids) {
         if (ids == null || ids.isEmpty()) return Collections.emptyList();
         return jdbc.query(
-                "SELECT * FROM gallery_picture WHERE id IN (:ids) AND is_delete=0",
-                new MapSqlParameterSource("ids", ids), ROW_MAPPER);
+                "SELECT * FROM gallery_picture WHERE id IN (:ids) AND user_id=:actorId AND is_delete=0",
+                actorParams().addValue("ids", ids), ROW_MAPPER);
     }
 
     @Override
     public List<GalleryPicture> findAll() {
         return jdbc.query(
-                "SELECT * FROM gallery_picture WHERE is_delete=0 ORDER BY create_time DESC",
-                ROW_MAPPER);
+                "SELECT * FROM gallery_picture WHERE is_delete=0 AND user_id=:actorId ORDER BY create_time DESC",
+                actorParams(), ROW_MAPPER);
     }
 
     @Override
     public void deleteById(Long id) {
-        jdbc.update("UPDATE gallery_picture SET is_delete=1, update_time=now() WHERE id=:id",
-                new MapSqlParameterSource("id", id));
+        jdbc.update("UPDATE gallery_picture SET is_delete=1, update_time=now() WHERE id=:id AND user_id=:actorId",
+                actorParams().addValue("id", id));
         log.debug("[PostgresRepo] 软删除图片 id={}", id);
     }
 
@@ -161,8 +164,8 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
     public List<GalleryPicture> findByHash(String picHash) {
         if (picHash == null || picHash.isBlank()) return Collections.emptyList();
         return jdbc.query(
-                "SELECT * FROM gallery_picture WHERE pic_hash=:picHash AND is_delete=0",
-                new MapSqlParameterSource("picHash", picHash), ROW_MAPPER);
+                "SELECT * FROM gallery_picture WHERE pic_hash=:picHash AND user_id=:actorId AND is_delete=0",
+                actorParams().addValue("picHash", picHash), ROW_MAPPER);
     }
 
     @Override
@@ -170,7 +173,7 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
         if (query == null || query.isBlank()) return Collections.emptyList();
         String sql = """
                 SELECT * FROM gallery_picture
-                WHERE is_delete = 0
+                WHERE is_delete = 0 AND user_id=:actorId
                   AND (name ILIKE :likeQuery
                        OR introduction ILIKE :likeQuery
                        OR tags::text ILIKE :likeQuery)
@@ -179,7 +182,7 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
                 """;
         String likeQuery = "%" + query + "%";
         return jdbc.query(sql,
-                new MapSqlParameterSource("likeQuery", likeQuery).addValue("limit", limit),
+                actorParams().addValue("likeQuery", likeQuery).addValue("limit", limit),
                 ROW_MAPPER);
     }
 
@@ -188,11 +191,12 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
         String sql = """
                 SELECT * FROM gallery_picture
                 WHERE storage_location = 'CACHE' AND is_delete = 0
+                AND user_id=:actorId
                 AND create_time < :cutoffTime
                 ORDER BY create_time ASC
                 """;
         return jdbc.query(sql,
-                new MapSqlParameterSource("cutoffTime", Timestamp.valueOf(cutoffTime)),
+                actorParams().addValue("cutoffTime", Timestamp.valueOf(cutoffTime)),
                 ROW_MAPPER);
     }
 
@@ -219,8 +223,8 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
 
     private WhereClause buildWhereClause(String keyword, String category, List<String> tags,
                                           Boolean favoritedOnly, String sourceType) {
-        StringBuilder where = new StringBuilder(" WHERE is_delete = 0");
-        MapSqlParameterSource params = new MapSqlParameterSource();
+        StringBuilder where = new StringBuilder(" WHERE is_delete = 0 AND user_id=:actorId");
+        MapSqlParameterSource params = actorParams();
 
         if (keyword != null && !keyword.isBlank()) {
             where.append(" AND (name ILIKE :keywordLike OR introduction ILIKE :keywordLike)");
@@ -250,8 +254,12 @@ public class PostgresGalleryPictureRepository implements GalleryPictureRepositor
         return new WhereClause(where.toString(), params);
     }
 
+    private MapSqlParameterSource actorParams() {
+        return new MapSqlParameterSource("actorId", com.zzp.aiagent.security.UserExecutionContext.requireUserId());
+    }
+
     private MapSqlParameterSource baseParams(GalleryPicture p) {
-        return new MapSqlParameterSource()
+        return actorParams()
                 .addValue("id", p.id())
                 .addValue("url", p.url())
                 .addValue("thumbnailUrl", p.thumbnailUrl())

@@ -64,7 +64,7 @@ spring:
           max-idle: 4
           min-idle: 1
   datasource:
-    url: jdbc:postgresql://localhost:5432/ai_agent
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ai_agent}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
@@ -143,7 +143,6 @@ app:
     read-timeout-seconds: 30
     search-max-results: 5
     max-download-count: 3
-  api-key: ${APP_API_KEY:}
   agent:
     execution-mode: hybrid
     max-tool-calls-per-turn: 8
@@ -198,7 +197,7 @@ resilience4j:
 server:
   port: 8231
   servlet:
-    context-path: /api
+    context-path: /
   shutdown: graceful
 
 # management 健康检查 + 就绪探针

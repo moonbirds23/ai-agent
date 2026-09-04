@@ -234,7 +234,7 @@ public class GalleryServiceImpl implements GalleryService {
     public GalleryPicture getById(Long id) {
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.PARAMS_ERROR, "图片ID无效");
         return repository.findById(id)
-                .orElseThrow(() -> new BusinessException(ErrorCode.PARAMS_ERROR, "图片不存在: " + id));
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }
 
     @Override

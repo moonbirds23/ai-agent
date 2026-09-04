@@ -21,18 +21,22 @@ import java.util.UUID;
 public class PgVectorIndexService implements VectorIndexService {
 
     private final VectorStore vectorStore;
+    private final com.zzp.aiagent.repository.GalleryPictureRepository pictures;
 
-    public PgVectorIndexService(VectorStore vectorStore) {
+    public PgVectorIndexService(VectorStore vectorStore, com.zzp.aiagent.repository.GalleryPictureRepository pictures) {
         this.vectorStore = vectorStore;
+        this.pictures = pictures;
     }
 
     private static final String METADATA_KEY_PICTURE_ID = "_pictureId";
 
     @Override
     public void upsertPictureVector(Long pictureId, String indexText, Map<String, Object> metadata) {
+        long owner = requirePictureOwner(pictureId);
         String docId = uuidForPicture(pictureId).toString();
         Map<String, Object> enriched = new java.util.LinkedHashMap<>(metadata != null ? metadata : Map.of());
         enriched.put(METADATA_KEY_PICTURE_ID, pictureId);
+        enriched.put("ownerUserId", owner);
         Document doc = Document.builder()
                 .id(docId)
                 .text(indexText)
@@ -44,6 +48,7 @@ public class PgVectorIndexService implements VectorIndexService {
 
     @Override
     public void deletePictureVector(Long pictureId) {
+        requirePictureOwner(pictureId);
         String docId = uuidForPicture(pictureId).toString();
         vectorStore.delete(docId);
         log.debug("[PgVectorIndex] 索引删除 pictureId={}", pictureId);
@@ -55,11 +60,13 @@ public class PgVectorIndexService implements VectorIndexService {
             return Collections.emptyList();
         }
         try {
+            long owner = com.zzp.aiagent.security.UserExecutionContext.requireUserId();
             List<Document> docs = vectorStore.similaritySearch(
                     org.springframework.ai.vectorstore.SearchRequest.builder()
                             .query(query)
                             .topK(topK)
                             .similarityThreshold(minScore)
+                            .filterExpression("ownerUserId == " + owner)
                             .build());
             return docs.stream()
                     .map(doc -> {
@@ -77,6 +84,12 @@ public class PgVectorIndexService implements VectorIndexService {
     /**
      * 从 Document 中提取 pictureId，优先读取 metadata，回退解析 docId。
      */
+    private long requirePictureOwner(Long pictureId) {
+        long owner = com.zzp.aiagent.security.UserExecutionContext.requireUserId();
+        pictures.findById(pictureId).orElseThrow(() -> new BusinessException(ErrorCode.GALLERY_OPERATION_FAILED, "图片不可访问"));
+        return owner;
+    }
+
     private Long extractPictureId(Document doc) {
         // 优先从 metadata 读取（uuid 格式的 docId 无法反解）
         if (doc.getMetadata() != null && doc.getMetadata().containsKey(METADATA_KEY_PICTURE_ID)) {

@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
-@RestController
+// Retired external controller; Stage D exposes only the /api/v1 contract.
 @RequestMapping("/image")
 @RequiredArgsConstructor
 public class ImageController {

@@ -1,0 +1,93 @@
+package com.zzp.aiagent.security;
+
+import com.zzp.aiagent.controller.ChatController;
+import com.zzp.aiagent.model.dto.chat.ChatRequest;
+import com.zzp.aiagent.model.vo.StreamEventVO;
+import com.zzp.aiagent.service.ChatService;
+import io.micrometer.context.ContextRegistry;
+import org.junit.jupiter.api.*;
+import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.*;
+import reactor.core.publisher.*;
+import reactor.core.scheduler.Schedulers;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class IdentityPropagationTest {
+    @BeforeEach void setup() {
+        ContextRegistry.getInstance().registerThreadLocalAccessor(UserExecutionContext.KEY,
+                UserExecutionContext::get,UserExecutionContext::set,UserExecutionContext::clear);
+        Hooks.enableAutomaticContextPropagation();
+    }
+    @AfterEach void cleanup() {
+        UserExecutionContext.clear();RequestContextHolder.resetRequestAttributes();
+        ContextRegistry.getInstance().removeThreadLocalAccessor(UserExecutionContext.KEY);
+        Hooks.disableAutomaticContextPropagation();
+    }
+    private VerifiedIdentity identity(long id,AtomicBoolean active) {
+        return new VerifiedIdentity(id,"test-token-"+id,()->{if(!active.get())throw new LoginFailure(401);});
+    }
+    @Test void ownerBindingRejectsForeignConversationAndRevalidatesRevocation() {
+        var active=new AtomicBoolean(true);
+        try(var scope=UserExecutionContext.open(identity(10,active))) {
+            UserExecutionContext.requireConversation("user-10:"+UUID.randomUUID());
+            assertThatThrownBy(()->UserExecutionContext.requireConversation("user-11:"+UUID.randomUUID())).isInstanceOf(LoginFailure.class);
+            assertThatThrownBy(()->UserExecutionContext.requireConversation("unowned")).isInstanceOf(LoginFailure.class);
+            active.set(false);
+            assertThatThrownBy(UserExecutionContext::requireUserId).isInstanceOf(LoginFailure.class);
+        }
+        assertThat(UserExecutionContext.get()).isNull();
+    }
+    @Test void executorCapturesIdentityAndRestoresWorkerState() throws Exception {
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            var task=new CompletableFuture<Long>();
+            Runnable decorated;
+            try(var scope=UserExecutionContext.open(identity(42,new AtomicBoolean(true)))) {
+                decorated=new ContextPropagatingTaskDecorator().decorate(()->task.complete(UserExecutionContext.requireUserId()));
+            }
+            pool.submit(decorated).get(5,TimeUnit.SECONDS);
+            assertThat(task.get()).isEqualTo(42);
+            assertThat(pool.submit(UserExecutionContext::get).get()).isNull();
+        }
+    }
+    private Flux<StreamEventVO> stream(ChatController controller,VerifiedIdentity identity,String uuid) {
+        var request=new MockHttpServletRequest();request.setAttribute(VerifiedIdentity.ATTRIBUTE,identity);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        try { return controller.chatStream(new ChatRequest("hello",uuid,null,null,null,"chat",null,false,null,null,false)); }
+        finally { RequestContextHolder.resetRequestAttributes(); }
+    }
+    @Test void overlappingStreamsCarryDistinctIdentityAfterRequestThreadEnds() {
+        var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
+        when(service.chatStream(any(),anyString())).thenAnswer(inv -> Flux.defer(()->{
+            long owner=UserExecutionContext.requireUserId();
+            assertThat(inv.<String>getArgument(1)).startsWith("user-"+owner+":");
+            assertThat(inv.<ChatRequest>getArgument(0).chatId()).isEqualTo(inv.<String>getArgument(1));
+            return Flux.just(StreamEventVO.token("owner-"+owner));
+        }).subscribeOn(Schedulers.boundedElastic()));
+        var controller=new ChatController(service,client);String uuid=UUID.randomUUID().toString();
+        var a=stream(controller,identity(10,new AtomicBoolean(true)),uuid);
+        var b=stream(controller,identity(11,new AtomicBoolean(true)),uuid);
+        assertThat(Flux.merge(a,b).map(StreamEventVO::content).collectList().block(Duration.ofSeconds(5)))
+                .containsExactlyInAnyOrder("owner-10","owner-11");
+        assertThat(UserExecutionContext.get()).isNull();
+    }
+    @Test void disabledIdentityStopsLaterStreamEvents() {
+        var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
+        AtomicBoolean active=new AtomicBoolean(true);var identity=identity(10,active);
+        when(client.verify(identity.token())).thenAnswer(inv->{identity.revalidate();return identity;});
+        when(service.chatStream(any(),anyString())).thenReturn(Flux.concat(
+                Flux.just(StreamEventVO.token("before-disable")),
+                Flux.defer(()->{active.set(false);return Flux.just(StreamEventVO.token("must-not-leak"));})));
+        var events=stream(new ChatController(service,client),identity,UUID.randomUUID().toString()).collectList().block();
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).content()).isEqualTo("before-disable");
+        assertThat(events.get(1).type()).isEqualTo("error");
+        assertThat(events.toString()).doesNotContain("must-not-leak","test-token");
+    }
+}

@@ -18,6 +18,13 @@ import java.nio.file.AccessDeniedException;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.zzp.aiagent.security.LoginFailure.class)
+    public BaseResponse<?> handleLogin(com.zzp.aiagent.security.LoginFailure failure,
+            jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(failure.status());
+        return ResultUtils.error(failure.code(), failure.getMessage());
+    }
+
     @ExceptionHandler(BusinessException.class)
     public BaseResponse<?> handleBusiness(BusinessException e) {
         log.warn("BusinessException code={} exceptionType={}",

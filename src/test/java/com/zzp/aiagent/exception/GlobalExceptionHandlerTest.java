@@ -54,15 +54,15 @@ class GlobalExceptionHandlerTest {
 
     /**
      * 目的：验证 EMPTY_MESSAGE 错误码的独立处理。
-     * 实现：抛 BusinessException(EMPTY_MESSAGE) → 断言 code=40100。
+     * 实现：抛 BusinessException(EMPTY_MESSAGE) → 断言 code=40010。
      * 结果：HTTP 200，message="消息不能为空"。
      */
     @Test
-    @DisplayName("BusinessException(EMPTY_MESSAGE) → 200 + code=40100")
-    void emptyMessage_shouldReturn40100() throws Exception {
+    @DisplayName("BusinessException(EMPTY_MESSAGE) → 200 + code=40010")
+    void emptyMessage_shouldReturn40010() throws Exception {
         mockMvc.perform(get("/test/empty-message"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(40100))
+                .andExpect(jsonPath("$.code").value(40010))
                 .andExpect(jsonPath("$.message").value("消息不能为空"));
     }
 

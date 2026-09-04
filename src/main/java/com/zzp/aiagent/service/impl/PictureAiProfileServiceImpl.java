@@ -125,8 +125,7 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
         return repository.findByPictureId(pictureId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.PROFILE_OPERATION_FAILED,
-                        "图片画像不存在 pictureId=" + pictureId));
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }
 
     @Override
@@ -142,8 +141,7 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
 
         PictureAiProfile profile = repository.findByPictureId(pictureId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.PROFILE_OPERATION_FAILED,
-                        "图片画像不存在 pictureId=" + pictureId));
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
 
         try {
             Map<String, Object> metadata = Map.of(

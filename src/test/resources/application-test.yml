@@ -7,6 +7,7 @@ spring:
         enabled: false
   autoconfigure:
     exclude:
+      - cn.dev33.satoken.dao.SaTokenDaoForRedisTemplate
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration

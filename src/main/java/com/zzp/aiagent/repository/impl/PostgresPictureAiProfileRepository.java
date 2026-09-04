@@ -46,6 +46,10 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
 
     @Override
     public PictureAiProfile save(PictureAiProfile profile) {
+        var ownerParams = actorParams().addValue("pictureId", profile.pictureId());
+        Integer owned = jdbc.queryForObject("SELECT COUNT(*) FROM gallery_picture WHERE id=:pictureId AND user_id=:actorId AND is_delete=0", ownerParams, Integer.class);
+        if (owned == null || owned != 1) throw new com.zzp.aiagent.exception.BusinessException(com.zzp.aiagent.exception.ErrorCode.RESOURCE_NOT_FOUND, "图片不可访问");
+
         String sql = """
                 INSERT INTO picture_ai_profile (picture_id, subject, scene, style, colors,
                     composition, lighting, mood, image_prompt, index_text, vector_status, analyzed_at)
@@ -69,8 +73,8 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
     public Optional<PictureAiProfile> findByPictureId(Long pictureId) {
         try {
             return Optional.ofNullable(jdbc.queryForObject(
-                    "SELECT * FROM picture_ai_profile WHERE picture_id=:pictureId",
-                    new MapSqlParameterSource("pictureId", pictureId), ROW_MAPPER));
+                    "SELECT * FROM picture_ai_profile WHERE picture_id=:pictureId AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
+                    actorParams().addValue("pictureId", pictureId), ROW_MAPPER));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -80,15 +84,19 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
     public List<PictureAiProfile> findByPictureIds(List<Long> pictureIds) {
         if (pictureIds == null || pictureIds.isEmpty()) return Collections.emptyList();
         return jdbc.query(
-                "SELECT * FROM picture_ai_profile WHERE picture_id IN (:pictureIds)",
-                new MapSqlParameterSource("pictureIds", pictureIds), ROW_MAPPER);
+                "SELECT * FROM picture_ai_profile WHERE picture_id IN (:pictureIds) AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
+                actorParams().addValue("pictureIds", pictureIds), ROW_MAPPER);
     }
 
     @Override
     public void deleteByPictureId(Long pictureId) {
-        jdbc.update("DELETE FROM picture_ai_profile WHERE picture_id=:pictureId",
-                new MapSqlParameterSource("pictureId", pictureId));
+        jdbc.update("DELETE FROM picture_ai_profile WHERE picture_id=:pictureId AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
+                actorParams().addValue("pictureId", pictureId));
         log.debug("[PostgresProfileRepo] 删除画像 pictureId={}", pictureId);
+    }
+
+    private MapSqlParameterSource actorParams() {
+        return new MapSqlParameterSource("actorId", com.zzp.aiagent.security.UserExecutionContext.requireUserId());
     }
 
     private MapSqlParameterSource profileParams(PictureAiProfile p) {

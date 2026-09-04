@@ -7,8 +7,9 @@ public enum ErrorCode {
 
     SUCCESS(0, "ok"),
     PARAMS_ERROR(40000, "请求参数错误"),
-    EMPTY_MESSAGE(40100, "消息不能为空"),
-    MESSAGE_TOO_LONG(40101, "消息超过长度限制"),
+    EMPTY_MESSAGE(40010, "消息不能为空"),
+    MESSAGE_TOO_LONG(40011, "消息超过长度限制"),
+    RESOURCE_NOT_FOUND(40400, "资源不存在或不可访问"),
     CONTENT_BLOCKED(40200, "请求包含不支持的词汇"),
     AI_AUTH_FAILED(50000, "AI 服务鉴权失败"),
     AI_RATE_LIMIT(50001, "AI 服务请求过于频繁"),

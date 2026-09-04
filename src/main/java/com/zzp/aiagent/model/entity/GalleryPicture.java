@@ -45,12 +45,17 @@ public record GalleryPicture(
             String picFormat, String sourceType, String storageLocation, String picHash) {
         return new GalleryPicture(null, null, null, name, introduction, category,
                 tags != null ? List.copyOf(tags) : List.of(),
-                picSize, width, height, scale, picFormat, 1L, 0L, 1, null,
+                picSize, width, height, scale, picFormat, null, 0L, 1, null,
                 sourceType, false, LocalDateTime.now(), LocalDateTime.now(),
                 storageLocation, picHash);
     }
 
     /** Return a copy of this picture with a new url. */
+    public GalleryPicture withOwner(long ownerId) {
+        return new GalleryPicture(id,url,thumbnailUrl,name,introduction,category,tags,picSize,picWidth,picHeight,picScale,
+                picFormat,ownerId,spaceId,reviewStatus,picColor,sourceType,favorited,createTime,updateTime,storageLocation,picHash);
+    }
+
     public GalleryPicture withUrl(String url) {
         return new GalleryPicture(id, url, thumbnailUrl, name, introduction, category,
                 tags, picSize, picWidth, picHeight, picScale, picFormat,
