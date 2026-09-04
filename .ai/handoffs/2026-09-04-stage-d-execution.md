@@ -6,7 +6,7 @@
 
 共享 Sa-Token/Redis、BCrypt、账号身份版本与失效、Backend 资源权限及旧列收缩已实现；AI 完成共享身份、owner 查询约束、会话命名空间/归档、异步与 SSE 身份传播。详细事实、复现命令和边界见 [阶段 D 验收记录](../../../picture-ai-platform/docs/stage-d-validation.md)。
 
-验证：Backend 24 tests 全通过；AI 当前工作区 285 tests、0 failures/errors、3 个原有真实模型手工测试 skipped；双进程 HTTP 121 项检查通过。Redis 停机两端 503、恢复与应用重启后有效 token 可用且退出 token 不复活；V2 BCrypt 升级和 MD5 无损拒绝验证通过。没有使用真实 COS/模型验证，也未修改共享 5432/6379。
+验证：Backend 24 tests 全通过；AI 当前工作区 286 tests、0 failures/errors、3 个原有真实模型手工测试 skipped；双进程 HTTP 123 项检查通过。Redis 停机两端 503、恢复与应用重启后有效 token 可用且退出 token 不复活；V2 BCrypt 升级和 MD5 无损拒绝验证通过。没有使用真实 COS/模型验证，也未修改共享 5432/6379。
 
 两个代码仓库分支均为 `codex/stage-d-shared-identity`。原有 Agent Eval、semantic intent、observability 代码、文档及 `.ai/plans/active/README.md` 不属于 D，继续保留未提交。`.ai/README.md` 仅按 D 变更部分入库，原有 Agent Eval 入口未混入 D 提交。
 

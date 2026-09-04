@@ -22,11 +22,13 @@ public class GlobalExceptionHandler {
     public BaseResponse<?> handleLogin(com.zzp.aiagent.security.LoginFailure failure,
             jakarta.servlet.http.HttpServletResponse response) {
         response.setStatus(failure.status());
+        response.setContentType("application/json;charset=UTF-8");
         return ResultUtils.error(failure.code(), failure.getMessage());
     }
 
     @ExceptionHandler(BusinessException.class)
-    public BaseResponse<?> handleBusiness(BusinessException e) {
+    public BaseResponse<?> handleBusiness(BusinessException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setContentType("application/json;charset=UTF-8");
         log.warn("BusinessException code={} exceptionType={}",
                 e.getCode(), e.getClass().getSimpleName());
         return ResultUtils.error(e.getCode(), e.getMessage());

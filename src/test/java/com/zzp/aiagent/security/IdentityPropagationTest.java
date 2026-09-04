@@ -70,12 +70,26 @@ class IdentityPropagationTest {
             assertThat(inv.<ChatRequest>getArgument(0).chatId()).isEqualTo(inv.<String>getArgument(1));
             return Flux.just(StreamEventVO.token("owner-"+owner));
         }).subscribeOn(Schedulers.boundedElastic()));
-        var controller=new ChatController(service,client);String uuid=UUID.randomUUID().toString();
+        var controller=new ChatController(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class));String uuid=UUID.randomUUID().toString();
         var a=stream(controller,identity(10,new AtomicBoolean(true)),uuid);
         var b=stream(controller,identity(11,new AtomicBoolean(true)),uuid);
         assertThat(Flux.merge(a,b).map(StreamEventVO::content).collectList().block(Duration.ofSeconds(5)))
                 .containsExactlyInAnyOrder("owner-10","owner-11");
         assertThat(UserExecutionContext.get()).isNull();
+    }
+    @Test void foreignExplicitReferencesAreRejectedBeforeModelInBothPaths() {
+        var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
+        var pictures=mock(com.zzp.aiagent.repository.GalleryPictureRepository.class);
+        when(pictures.findByIds(List.of(99L))).thenReturn(List.of());
+        var controller=new ChatController(service,client,pictures);
+        var request=new MockHttpServletRequest();request.setAttribute(VerifiedIdentity.ATTRIBUTE,identity(10,new AtomicBoolean(true)));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        var body=new ChatRequest("reference",UUID.randomUUID().toString(),null,null,null,"chat",List.of(99L),false,null,null,false);
+        assertThatThrownBy(()->controller.chat(body)).isInstanceOfSatisfying(com.zzp.aiagent.exception.BusinessException.class,
+                error->assertThat(error.getCode()).isEqualTo(40400));
+        assertThatThrownBy(()->controller.chatStream(body)).isInstanceOfSatisfying(com.zzp.aiagent.exception.BusinessException.class,
+                error->assertThat(error.getCode()).isEqualTo(40400));
+        verifyNoInteractions(service);
     }
     @Test void disabledIdentityStopsLaterStreamEvents() {
         var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
@@ -84,7 +98,7 @@ class IdentityPropagationTest {
         when(service.chatStream(any(),anyString())).thenReturn(Flux.concat(
                 Flux.just(StreamEventVO.token("before-disable")),
                 Flux.defer(()->{active.set(false);return Flux.just(StreamEventVO.token("must-not-leak"));})));
-        var events=stream(new ChatController(service,client),identity,UUID.randomUUID().toString()).collectList().block();
+        var events=stream(new ChatController(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class)),identity,UUID.randomUUID().toString()).collectList().block();
         assertThat(events).hasSize(2);
         assertThat(events.get(0).content()).isEqualTo("before-disable");
         assertThat(events.get(1).type()).isEqualTo("error");
