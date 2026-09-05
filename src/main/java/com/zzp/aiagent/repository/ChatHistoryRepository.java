@@ -13,6 +13,9 @@ public interface ChatHistoryRepository {
 
     void save(ChatMessageRecord record);
 
+    /** One accepted memory write must commit as a unit. */
+    void saveBatch(List<ChatMessageRecord> records);
+
     List<ChatMessageRecord> findByConversation(String conversationId, int limit);
 
     int deleteByConversation(String conversationId);

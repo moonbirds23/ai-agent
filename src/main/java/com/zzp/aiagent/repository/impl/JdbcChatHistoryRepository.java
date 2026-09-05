@@ -31,6 +31,22 @@ public class JdbcChatHistoryRepository implements ChatHistoryRepository {
 
     @Override
     @org.springframework.transaction.annotation.Transactional
+    public void saveBatch(List<ChatMessageRecord> records) {
+        if (records.isEmpty()) return;
+        String conversationId=records.getFirst().conversationId();
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        lock(conversationId);
+        requireActive(conversationId);
+        for (ChatMessageRecord record : records) {
+            com.zzp.aiagent.common.ThrowUtils.throwIf(!conversationId.equals(record.conversationId()),
+                    com.zzp.aiagent.exception.ErrorCode.PARAMS_ERROR);
+            jdbc.update("INSERT INTO chat_message (conversation_id,role,content,image_refs,metadata) VALUES (?,?,?,?::jsonb,?::jsonb)",
+                    conversationId,record.role(),record.content(),toJson(record.imageRefs()),toJson(record.metadata()));
+        }
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
     public void save(ChatMessageRecord record) {
         com.zzp.aiagent.security.UserExecutionContext.requireConversation(record.conversationId());
         lock(record.conversationId());
@@ -52,10 +68,10 @@ public class JdbcChatHistoryRepository implements ChatHistoryRepository {
                 FROM (
                     SELECT * FROM chat_message
                     WHERE conversation_id = ?
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT ?
                 ) sub
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, id ASC
                 """;
         return jdbc.query(sql, this::mapRow, conversationId, limit);
     }
