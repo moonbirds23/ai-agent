@@ -6,6 +6,7 @@ import com.zzp.aiagent.agent.AgentState;
 import com.zzp.aiagent.agent.AgentTraceAdvisor;
 import com.zzp.aiagent.advisor.ContentGuardAdvisor;
 import com.zzp.aiagent.advisor.ExceptionGuardAdvisor;
+import com.zzp.aiagent.exception.BusinessException;
 import com.zzp.aiagent.advisor.LoggingAdvisor;
 import com.zzp.aiagent.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
@@ -54,7 +55,7 @@ public class SpringAiAutoToolExecutor implements AgentExecutor {
             if (!input.memoryMessages().isEmpty()) {
                 request.messages(input.memoryMessages());
             }
-            String content = request
+            ChatClientResponse response = request
                     .user(spec -> {
                         spec.text(input.modelInput());
                         if (input.userMedia() != null) {
@@ -69,8 +70,13 @@ public class SpringAiAutoToolExecutor implements AgentExecutor {
                         }
                     })
                     .call()
-                    .content();
+                    .chatClientResponse();
+            BusinessException failure = ExceptionGuardAdvisor.guardedFailure(response);
+            if (failure != null) throw failure;
+            String content = response.chatResponse().getResult().getOutput().getText();
             return new AgentResult(AgentState.FINISHED, content, null);
+        } catch (BusinessException e) {
+            throw e;
         } catch (Exception e) {
             log.error("[AutoExecutor] error chatId={}: {}", input.chatId(), e.getMessage());
             return new AgentResult(AgentState.ERROR, e.getMessage(), null);
@@ -100,6 +106,11 @@ public class SpringAiAutoToolExecutor implements AgentExecutor {
                 })
                 .stream()
                 .chatClientResponse()
+                .<ChatClientResponse>handle((response, sink) -> {
+                    BusinessException failure = ExceptionGuardAdvisor.guardedFailure(response);
+                    if (failure != null) sink.error(failure);
+                    else sink.next(response);
+                })
                 .doOnComplete(() -> log.debug("[AutoExecutor] stream complete chatId={}", input.chatId()))
                 .doOnError(e -> log.error("[AutoExecutor] stream error chatId={}", input.chatId(), e));
     }

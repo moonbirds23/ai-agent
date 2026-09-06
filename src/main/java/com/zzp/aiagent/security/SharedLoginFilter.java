@@ -17,12 +17,18 @@ public class SharedLoginFilter extends OncePerRequestFilter {
     @Override protected boolean shouldNotFilter(HttpServletRequest request) {
         return !request.getRequestURI().startsWith("/api/v1/ai/");
     }
+    @Override protected boolean shouldNotFilterAsyncDispatch() { return false; }
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws IOException,ServletException {
         VerifiedIdentity actor;
         try {
-            String authorization=request.getHeader("Authorization");
-            if(authorization==null || !authorization.startsWith("Bearer ")) throw new LoginFailure(401);
-            actor=identity.verify(authorization.substring(7));
+            if (request.getAttribute(VerifiedIdentity.ATTRIBUTE) instanceof VerifiedIdentity accepted) {
+                actor=accepted;
+                actor.revalidate();
+            } else {
+                String authorization=request.getHeader("Authorization");
+                if(authorization==null || !authorization.startsWith("Bearer ")) throw new LoginFailure(401);
+                actor=identity.verify(authorization.substring(7));
+            }
         } catch(LoginFailure failure) {
             response.setStatus(failure.status()); response.setContentType("application/json;charset=UTF-8");
             json.writeValue(response.getOutputStream(),ResultUtils.error(failure.code(),failure.getMessage())); return;

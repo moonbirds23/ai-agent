@@ -134,19 +134,24 @@ public class BackendToolExecutor implements ToolExecutor {
                                              ToolExecutionContext context) {
         Object rawImage = context.input().toolContext().get("imageBase64");
         String imageBase64 = rawImage instanceof String value ? value : "";
-        if (imageBase64.isBlank()) {
+        Object rawImageUrl = context.input().toolContext().get("imageUrl");
+        String imageUrl = rawImageUrl instanceof String value ? value : "";
+        if (imageBase64.isBlank() && imageUrl.isBlank()) {
             return ToolExecutionRecord.failure(turnId, "analyzeImage", input,
                     "Current turn has no image to analyze");
         }
         String instruction = stringValue(input.get("instruction"));
         VisionAnalysisResult result = visionAnalysisService.analyze(
                 instruction.isBlank() ? context.input().userText() : instruction,
-                imageBase64, null);
+                imageBase64, imageUrl);
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("subject", safe(result.subject()));
+        output.put("scene", safe(result.scene()));
         output.put("style", safe(result.style()));
         output.put("colors", safe(result.colors()));
         output.put("composition", safe(result.composition()));
+        output.put("lighting", safe(result.lighting()));
+        output.put("mood", safe(result.mood()));
         output.put("imagePrompt", safe(result.imagePrompt()));
         return ToolExecutionRecord.success(turnId, "analyzeImage", input, output,
                 ToolExecutionRecord.NONE);
@@ -160,12 +165,26 @@ public class BackendToolExecutor implements ToolExecutor {
         ImageGenerationResult result = imageGenerationService.generate(
                 prompt, style.isBlank() ? null : style, dimensions.isBlank() ? null : dimensions);
 
+        boolean autoSave = Boolean.TRUE.equals(context.input().toolContext().get("saveGeneratedToGallery"));
+        GalleryPicture savedPicture = null;
+        if (autoSave) {
+            String name = prompt.length() > 80 ? prompt.substring(0, 80) + "..." : prompt;
+            try {
+                savedPicture = galleryService.saveGenerated(result, name);
+                log.info("[BackendToolExecutor] generated image saved by core pictureId={}", savedPicture.id());
+            } catch (RuntimeException error) {
+                log.warn("[BackendToolExecutor] generated image save failed", error);
+            }
+        }
+        String deliveredImageUrl = savedPicture != null ? savedPicture.url() : result.imageUrl();
+        String deliveredImageBase64 = savedPicture != null ? null : result.imageBase64();
         Map<String, Object> output = new LinkedHashMap<>();
-        output.put("imageUrl", safe(result.imageUrl()));
-        output.put("imageBase64", safe(result.imageBase64()));
+        output.put("imageUrl", safe(deliveredImageUrl));
+        output.put("imageBase64", safe(deliveredImageBase64));
         output.put("revisedPrompt", safe(result.revisedPrompt()));
+        output.put("savedToGallery", savedPicture != null);
         progressContext.recordGeneratedImage(turnId, new ImageGeneratedEventVO(
-                result.imageUrl(), result.imageBase64(), prompt, result.revisedPrompt(),
+                deliveredImageUrl, deliveredImageBase64, prompt, result.revisedPrompt(),
                 style, dimensions, result.metadata()));
         return ToolExecutionRecord.success(turnId, "generateImage",
                 Map.of("prompt", prompt, "style", style, "dimensions", dimensions),

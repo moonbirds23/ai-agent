@@ -171,11 +171,15 @@ public class ChatServiceImpl implements ChatService {
             Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
             Map<String, Object> ctx = toolContext(chatId, turnId, request);
             ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+            ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
             AgentInput input = AgentInput.of(rawUserText, executionContext,
                     memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
 
             AgentResult result = workflowEngine.execute(input, plan);
-            String response = result.state() == AgentState.ERROR ? result.content() : result.content();
+            if (result.isError()) {
+                throw executionFailure(result.content());
+            }
+            String response = result.content();
             String effectiveResponse = executePlannedFallbackIfNeeded(plan, turnId, response);
             String safeResponse = verifyComposeAndRecover(effectiveResponse, turnId);
             VerificationResult verification = taskLedger.getVerification(turnId);
@@ -250,6 +254,7 @@ public class ChatServiceImpl implements ChatService {
         Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
         Map<String, Object> ctx = toolContext(chatId, turnId, request);
         ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+        ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
         AgentInput input = AgentInput.of(rawUserText, executionContext,
                 memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
         AgentExecutor executor = workflowEngine.selectExecutor(plan);
@@ -350,6 +355,9 @@ public class ChatServiceImpl implements ChatService {
                                                        String turnId, TaskPlan plan) {
         return Flux.defer(() -> {
             AgentResult result = workflowEngine.execute(executor, input, plan);
+            if (result.isError()) {
+                return Flux.error(executionFailure(result.content()));
+            }
             String content = result.content() != null ? result.content() : "";
             accumulator.append(content);
 
@@ -563,6 +571,20 @@ public class ChatServiceImpl implements ChatService {
             if (text.contains(value)) return true;
         }
         return false;
+    }
+
+    private static BusinessException executionFailure(String detail) {
+        String text = detail == null ? "" : detail.toLowerCase(java.util.Locale.ROOT);
+        if (text.contains("鉴权") || text.contains("401") || text.contains("unauthorized")) {
+            return new BusinessException(ErrorCode.AI_AUTH_FAILED);
+        }
+        if (text.contains("频繁") || text.contains("429") || text.contains("too many requests")) {
+            return new BusinessException(ErrorCode.AI_RATE_LIMIT);
+        }
+        if (text.contains("超时") || text.contains("timeout") || text.contains("timed out")) {
+            return new BusinessException(ErrorCode.AI_TIMEOUT);
+        }
+        return new BusinessException(ErrorCode.AI_MODEL_UNAVAILABLE, "AI 执行失败，请稍后重试");
     }
 
     /**

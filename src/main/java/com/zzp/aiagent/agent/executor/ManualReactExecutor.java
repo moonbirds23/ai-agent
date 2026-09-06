@@ -167,9 +167,24 @@ public class ManualReactExecutor implements AgentExecutor {
             return "图片已生成。";
         }
         if ("analyzeImage".equals(step.toolName())) {
-            return "图片分析完成。";
+            StringBuilder analysis = new StringBuilder("图片分析结果：\n");
+            appendAnalysis(analysis, "主体", record.output().get("subject"));
+            appendAnalysis(analysis, "场景", record.output().get("scene"));
+            appendAnalysis(analysis, "风格", record.output().get("style"));
+            appendAnalysis(analysis, "色彩", record.output().get("colors"));
+            appendAnalysis(analysis, "构图", record.output().get("composition"));
+            appendAnalysis(analysis, "光影", record.output().get("lighting"));
+            appendAnalysis(analysis, "氛围", record.output().get("mood"));
+            appendAnalysis(analysis, "生图 Prompt", record.output().get("imagePrompt"));
+            return analysis.toString().stripTrailing();
         }
         return step.description() + "已完成。";
+    }
+
+    private static void appendAnalysis(StringBuilder output, String label, Object value) {
+        if (value instanceof String text && !text.isBlank()) {
+            output.append(label).append('：').append(text).append('\n');
+        }
     }
 
     private static String turnIdFrom(Map<String, Object> toolContext) {

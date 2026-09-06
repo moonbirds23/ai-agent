@@ -92,7 +92,9 @@ public class ZhipuImageGenerationService implements ImageGenerationService {
             log.warn("[ZhipuImage] API请求失败 status={} errorLength={}",
                     e.getStatusCode(), message.length());
             int status = e.getStatusCode().value();
-            if (status == 429) {
+            if (status == 401 || status == 403) {
+                throw new BusinessException(ErrorCode.AI_AUTH_FAILED, "AI 服务鉴权失败");
+            } else if (status == 429) {
                 throw new BusinessException(ErrorCode.AI_RATE_LIMIT, "AI 服务请求过于频繁");
             } else if (status == 503) {
                 throw new BusinessException(ErrorCode.AI_MODEL_UNAVAILABLE, "AI 模型暂不可用");
@@ -103,6 +105,9 @@ public class ZhipuImageGenerationService implements ImageGenerationService {
             }
         } catch (Exception e) {
             log.error("[ZhipuImage] 生图异常", e);
+            if (isTimeout(e)) {
+                throw new BusinessException(ErrorCode.AI_TIMEOUT, "AI 服务响应超时");
+            }
             throw new BusinessException(ErrorCode.IMAGE_GENERATION_FAILED, "图片生成失败，请稍后重试");
         }
     }
@@ -158,6 +163,14 @@ public class ZhipuImageGenerationService implements ImageGenerationService {
         } catch (Exception e) {
             return "图片模型返回错误";
         }
+    }
+
+    private boolean isTimeout(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String name = current.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
+            if (name.contains("timeout") || name.contains("timedout")) return true;
+        }
+        return false;
     }
 
     @Override

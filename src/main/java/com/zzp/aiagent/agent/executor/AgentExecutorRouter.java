@@ -41,6 +41,7 @@ public class AgentExecutorRouter {
     private static boolean requiresDeterministicExecution(TaskPlan plan) {
         if (plan == null) return false;
         return plan.taskType() == TaskType.CREATIVE_WORKFLOW
+                || plan.taskType() == TaskType.IMAGE_ANALYSIS
                 || plan.steps().stream().anyMatch(step ->
                 step.required() && step.dependsOn() != null && !step.dependsOn().isEmpty());
     }
