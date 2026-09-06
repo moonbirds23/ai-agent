@@ -492,21 +492,8 @@ public class GalleryAgentTools {
     private boolean saveToGallery(String prompt, String style, ImageGenerationResult result) {
         try {
             String name = prompt.length() > 80 ? prompt.substring(0, 80) + "..." : prompt;
-            List<String> tags = style != null && !style.isBlank()
-                    ? List.of(style) : List.of();
-            if (result.imageBase64() != null && !result.imageBase64().isBlank()) {
-                GalleryUploadRequest req = new GalleryUploadRequest(
-                        result.imageBase64(), name, result.revisedPrompt(),
-                        "ai-generated", tags, null, StorageLocation.MAIN);
-                GalleryPicture saved = galleryService.upload(req);
-                log.info("[AgentTools] 生成图片已保存 pictureId={}", saved.id());
-            } else if (result.imageUrl() != null && !result.imageUrl().isBlank()) {
-                GalleryImportUrlRequest req = new GalleryImportUrlRequest(
-                        result.imageUrl(), name, result.revisedPrompt(),
-                        "ai-generated", tags);
-                GalleryPicture saved = galleryService.importUrl(req);
-                log.info("[AgentTools] 生成图片已通过URL导入 pictureId={}", saved.id());
-            }
+            GalleryPicture saved=galleryService.saveGenerated(result,name);
+            log.info("[AgentTools] 生成图片已由 core 幂等保存 pictureId={}", saved.id());
             return true;
         } catch (Exception e) {
             log.warn("[AgentTools] 保存生成图片失败", e);

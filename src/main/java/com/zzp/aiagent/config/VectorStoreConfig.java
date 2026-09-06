@@ -22,6 +22,8 @@ public class VectorStoreConfig {
     @Profile("!test")
     VectorStore pgVectorStore(JdbcTemplate jdbcTemplate, EmbeddingModel embeddingModel) {
         return PgVectorStore.builder(jdbcTemplate, embeddingModel)
+                .schemaName("ai")
+                .vectorTableName("picture_vector_store")
                 .dimensions(this.dimensions)
                 .initializeSchema(this.initializeSchema)
                 .build();

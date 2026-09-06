@@ -14,6 +14,12 @@ public final class UserExecutionContext {
         identity.revalidate();
         return identity.userId();
     }
+    public static long requireFreshUserId() {
+        VerifiedIdentity identity=CURRENT.get();
+        if(identity==null) throw new LoginFailure(401);
+        identity.revalidateNow();
+        return identity.userId();
+    }
     public static Scope open(VerifiedIdentity identity) {
         VerifiedIdentity previous=CURRENT.get();set(identity);return () -> set(previous);
     }

@@ -4,6 +4,7 @@ import lombok.Getter;
 
 @Getter
 public enum ErrorCode {
+    CONFLICT_ERROR(40900, "请求状态冲突"),
 
     SUCCESS(0, "ok"),
     PARAMS_ERROR(40000, "请求参数错误"),

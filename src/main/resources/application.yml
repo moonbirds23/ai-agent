@@ -34,15 +34,15 @@ spring:
       observations:
         log-query-response: false
       pgvector:
-        initialize-schema: true
+        initialize-schema: false
         index-type: ivfflat
         distance-type: cosine_distance
         dimensions: 1024
-        schema-name: public
+        schema-name: ai
         table-name: picture_vector_store
     mcp:
       client:
-        enabled: true
+        enabled: ${MCP_CLIENT_ENABLED:false}
         name: ai-agent-image-retrieval-client
         version: 1.0.0
         request-timeout: 20s
@@ -70,7 +70,10 @@ spring:
     driver-class-name: org.postgresql.Driver
   flyway:
     enabled: true
-    locations: classpath:db/migration
+    locations: classpath:db/ai
+    schemas: ai
+    default-schema: ai
+    table: ai_flyway_schema_history
   application:
     name: aiagent
   lifecycle:

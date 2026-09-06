@@ -20,6 +20,12 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class IdentityPropagationTest {
+    private ChatController controller(ChatService service,CoreIdentityClient client,com.zzp.aiagent.repository.GalleryPictureRepository pictures){
+        var store=mock(com.zzp.aiagent.conversation.ConversationStore.class);
+        when(store.begin(any(),anyString(),anyString())).thenAnswer(call->new com.zzp.aiagent.conversation.ConversationStore.Turn(
+                UUID.randomUUID(),UUID.fromString(call.getArgument(0)),UserExecutionContext.requireUserId(),"RUNNING",null));
+        return new ChatController(service,pictures,store,new com.fasterxml.jackson.databind.ObjectMapper());
+    }
     @BeforeEach void setup() {
         ContextRegistry.getInstance().registerThreadLocalAccessor(UserExecutionContext.KEY,
                 UserExecutionContext::get,UserExecutionContext::set,UserExecutionContext::clear);
@@ -70,10 +76,10 @@ class IdentityPropagationTest {
             assertThat(inv.<ChatRequest>getArgument(0).chatId()).isEqualTo(inv.<String>getArgument(1));
             return Flux.just(StreamEventVO.token("owner-"+owner));
         }).subscribeOn(Schedulers.boundedElastic()));
-        var controller=new ChatController(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class));String uuid=UUID.randomUUID().toString();
+        var controller=controller(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class));String uuid=UUID.randomUUID().toString();
         var a=stream(controller,identity(10,new AtomicBoolean(true)),uuid);
         var b=stream(controller,identity(11,new AtomicBoolean(true)),uuid);
-        assertThat(Flux.merge(a,b).map(StreamEventVO::content).collectList().block(Duration.ofSeconds(5)))
+        assertThat(Flux.merge(a,b).filter(e->e.content()!=null).map(StreamEventVO::content).collectList().block(Duration.ofSeconds(5)))
                 .containsExactlyInAnyOrder("owner-10","owner-11");
         assertThat(UserExecutionContext.get()).isNull();
     }
@@ -81,7 +87,7 @@ class IdentityPropagationTest {
         var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
         var pictures=mock(com.zzp.aiagent.repository.GalleryPictureRepository.class);
         when(pictures.findByIds(List.of(99L))).thenReturn(List.of());
-        var controller=new ChatController(service,client,pictures);
+        var controller=controller(service,client,pictures);
         var request=new MockHttpServletRequest();request.setAttribute(VerifiedIdentity.ATTRIBUTE,identity(10,new AtomicBoolean(true)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         var body=new ChatRequest("reference",UUID.randomUUID().toString(),null,null,null,"chat",List.of(99L),false,null,null,false);
@@ -98,10 +104,19 @@ class IdentityPropagationTest {
         when(service.chatStream(any(),anyString())).thenReturn(Flux.concat(
                 Flux.just(StreamEventVO.token("before-disable")),
                 Flux.defer(()->{active.set(false);return Flux.just(StreamEventVO.token("must-not-leak"));})));
-        var events=stream(new ChatController(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class)),identity,UUID.randomUUID().toString()).collectList().block();
-        assertThat(events).hasSize(2);
-        assertThat(events.get(0).content()).isEqualTo("before-disable");
-        assertThat(events.get(1).type()).isEqualTo("error");
+        var events=stream(controller(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class)),identity,UUID.randomUUID().toString()).collectList().block();
+        assertThat(events.getFirst().type()).isEqualTo("started");
+        assertThat(events.getLast().type()).isEqualTo("error");
         assertThat(events.toString()).doesNotContain("must-not-leak","test-token");
+    }
+    @Test void streamEventsShareABoundedIdentityRefreshWindow() {
+        var service=mock(ChatService.class);var client=mock(CoreIdentityClient.class);
+        var validations=new java.util.concurrent.atomic.AtomicInteger();
+        var identity=new VerifiedIdentity(10,"test-token",validations::incrementAndGet,Duration.ofSeconds(1));
+        when(service.chatStream(any(),anyString())).thenReturn(Flux.range(0,2000).map(i->StreamEventVO.token("t")));
+        var events=stream(controller(service,client,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class)),identity,UUID.randomUUID().toString())
+                .collectList().block(Duration.ofSeconds(5));
+        assertThat(events).hasSize(2001);
+        assertThat(validations.get()).isLessThanOrEqualTo(1);
     }
 }

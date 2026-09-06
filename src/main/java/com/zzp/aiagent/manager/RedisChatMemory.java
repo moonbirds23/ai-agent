@@ -51,7 +51,7 @@ public class RedisChatMemory implements ChatMemory {
 
     private static final String KEY_PREFIX = "chat:memory:";
     private static final TypeReference<List<MessageRecord>> LIST_TYPE = new TypeReference<>() {};
-    private static final Pattern GALLERY_URL_PATTERN = Pattern.compile("/gallery/files/(\\d+)");
+    private static final Pattern GALLERY_URL_PATTERN = Pattern.compile("(?:/gallery/files/|/api/v1/pictures/)(\\d+)");
 
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
@@ -139,7 +139,7 @@ public class RedisChatMemory implements ChatMemory {
 
         // Return only after the complete trusted write has committed. No token-dependent queue.
         writeToPostgres(conversationId, records);
-        refreshCache(key, records);
+        if(com.zzp.aiagent.conversation.TurnExecutionContext.get()==null)refreshCache(key, records);
     }
 
     // ── clear ─────────────────────────────────────────────
@@ -398,11 +398,10 @@ public class RedisChatMemory implements ChatMemory {
     private Media rebuildGalleryMedia(Long pictureId) {
         try {
             GalleryService gs = galleryServiceProvider.getIfAvailable();
-            ObjectStorageService ss = storageServiceProvider.getIfAvailable();
-            if (gs == null || ss == null) return null;
+            if (gs == null) return null;
 
             GalleryPicture picture = gs.getById(pictureId);
-            byte[] bytes = ss.download(picture.storageKey());
+            byte[] bytes = gs.downloadPicture(pictureId);
 
             String ext = picture.picFormat() != null ? picture.picFormat() : "png";
             return new Media(MimeTypeUtils.parseMimeType("image/" + ext),

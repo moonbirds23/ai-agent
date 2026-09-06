@@ -21,9 +21,11 @@ import java.util.Optional;
 public class PostgresPictureAiProfileRepository implements PictureAiProfileRepository {
 
     private final NamedParameterJdbcTemplate jdbc;
+    private final com.zzp.aiagent.core.CorePictureClient core;
 
-    public PostgresPictureAiProfileRepository(NamedParameterJdbcTemplate jdbc) {
+    public PostgresPictureAiProfileRepository(NamedParameterJdbcTemplate jdbc,com.zzp.aiagent.core.CorePictureClient core) {
         this.jdbc = jdbc;
+        this.core = core;
     }
 
     private static final RowMapper<PictureAiProfile> ROW_MAPPER = (rs, rowNum) -> {
@@ -46,23 +48,26 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
 
     @Override
     public PictureAiProfile save(PictureAiProfile profile) {
-        var ownerParams = actorParams().addValue("pictureId", profile.pictureId());
-        Integer owned = jdbc.queryForObject("SELECT COUNT(*) FROM gallery_picture WHERE id=:pictureId AND user_id=:actorId AND is_delete=0", ownerParams, Integer.class);
-        if (owned == null || owned != 1) throw new com.zzp.aiagent.exception.BusinessException(com.zzp.aiagent.exception.ErrorCode.RESOURCE_NOT_FOUND, "图片不可访问");
+        var picture=core.get(profile.pictureId());
 
         String sql = """
-                INSERT INTO picture_ai_profile (picture_id, subject, scene, style, colors,
-                    composition, lighting, mood, image_prompt, index_text, vector_status, analyzed_at)
+                INSERT INTO ai.picture_ai_profile (picture_id, subject, scene, style, colors,
+                    composition, lighting, mood, image_prompt, index_text, vector_status, analyzed_at,
+                    owner_user_id,space_id,visibility,review_status,source_version)
                 VALUES (:pictureId, :subject, :scene, :style, :colors,
-                    :composition, :lighting, :mood, :imagePrompt, :indexText, :vectorStatus, :analyzedAt)
+                    :composition, :lighting, :mood, :imagePrompt, :indexText, :vectorStatus, :analyzedAt,
+                    :owner,:space,:visibility,:review,:version)
                 ON CONFLICT (picture_id) DO UPDATE SET
                     subject = EXCLUDED.subject, scene = EXCLUDED.scene, style = EXCLUDED.style,
                     colors = EXCLUDED.colors, composition = EXCLUDED.composition, lighting = EXCLUDED.lighting,
                     mood = EXCLUDED.mood, image_prompt = EXCLUDED.image_prompt,
                     index_text = EXCLUDED.index_text, vector_status = EXCLUDED.vector_status,
-                    analyzed_at = EXCLUDED.analyzed_at, update_time = now()
+                    analyzed_at = EXCLUDED.analyzed_at, update_time = now(),
+                    owner_user_id=EXCLUDED.owner_user_id,space_id=EXCLUDED.space_id,visibility=EXCLUDED.visibility,
+                    review_status=EXCLUDED.review_status,source_version=EXCLUDED.source_version
                 """;
-        MapSqlParameterSource params = profileParams(profile);
+        MapSqlParameterSource params = profileParams(profile).addValue("owner",picture.userId()).addValue("space",picture.spaceId())
+                .addValue("visibility",picture.visibility()).addValue("review",picture.reviewState()).addValue("version",picture.resourceVersion());
         jdbc.update(sql, params);
         log.debug("[PostgresProfileRepo] 保存画像 pictureId={}", profile.pictureId());
         return findByPictureId(profile.pictureId())
@@ -71,10 +76,12 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
 
     @Override
     public Optional<PictureAiProfile> findByPictureId(Long pictureId) {
+        var allowed=core.authorize(List.of(pictureId));
+        if(allowed.isEmpty())return Optional.empty();
         try {
             return Optional.ofNullable(jdbc.queryForObject(
-                    "SELECT * FROM picture_ai_profile WHERE picture_id=:pictureId AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
-                    actorParams().addValue("pictureId", pictureId), ROW_MAPPER));
+                    "SELECT * FROM ai.picture_ai_profile WHERE picture_id=:pictureId AND source_version=:version",
+                    actorParams().addValue("pictureId", pictureId).addValue("version",allowed.getFirst().resourceVersion()), ROW_MAPPER));
         } catch (EmptyResultDataAccessException e) {
             return Optional.empty();
         }
@@ -83,14 +90,21 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
     @Override
     public List<PictureAiProfile> findByPictureIds(List<Long> pictureIds) {
         if (pictureIds == null || pictureIds.isEmpty()) return Collections.emptyList();
-        return jdbc.query(
-                "SELECT * FROM picture_ai_profile WHERE picture_id IN (:pictureIds) AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
-                actorParams().addValue("pictureIds", pictureIds), ROW_MAPPER);
+        var allowed=core.authorize(pictureIds);
+        if(allowed.isEmpty())return List.of();
+        var versions=allowed.stream().collect(java.util.stream.Collectors.toMap(com.zzp.aiagent.model.entity.GalleryPicture::id,p->p.resourceVersion()));
+        var ids=allowed.stream().map(com.zzp.aiagent.model.entity.GalleryPicture::id).toList();
+        // Join each fresh version in SQL so stale derived content never reaches callers.
+        var results=new java.util.ArrayList<PictureAiProfile>();
+        for(Long id:ids)results.addAll(jdbc.query("SELECT * FROM ai.picture_ai_profile WHERE picture_id=:id AND source_version=:version",
+                new MapSqlParameterSource("id",id).addValue("version",versions.get(id)),ROW_MAPPER));
+        return results;
     }
 
     @Override
     public void deleteByPictureId(Long pictureId) {
-        jdbc.update("DELETE FROM picture_ai_profile WHERE picture_id=:pictureId AND EXISTS(SELECT 1 FROM gallery_picture gp WHERE gp.id=picture_ai_profile.picture_id AND gp.user_id=:actorId AND gp.is_delete=0)",
+        core.get(pictureId);
+        jdbc.update("DELETE FROM ai.picture_ai_profile WHERE picture_id=:pictureId",
                 actorParams().addValue("pictureId", pictureId));
         log.debug("[PostgresProfileRepo] 删除画像 pictureId={}", pictureId);
     }

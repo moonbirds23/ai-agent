@@ -20,6 +20,11 @@ public class SharedLoginConfig implements DisposableBean {
     @jakarta.annotation.PostConstruct
     public void registerIdentityContext() {
         io.micrometer.context.ContextRegistry.getInstance().registerThreadLocalAccessor(
+                com.zzp.aiagent.conversation.TurnExecutionContext.KEY,
+                com.zzp.aiagent.conversation.TurnExecutionContext::get,
+                com.zzp.aiagent.conversation.TurnExecutionContext::set,
+                com.zzp.aiagent.conversation.TurnExecutionContext::clear);
+        io.micrometer.context.ContextRegistry.getInstance().registerThreadLocalAccessor(
                 com.zzp.aiagent.security.UserExecutionContext.KEY,
                 com.zzp.aiagent.security.UserExecutionContext::get,
                 com.zzp.aiagent.security.UserExecutionContext::set,

@@ -35,28 +35,35 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
 
     private final GalleryService galleryService;
     private final ObjectStorageService storageService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final com.zzp.aiagent.core.CorePictureClient core;
 
     public PictureAiProfileServiceImpl(PictureAiProfileRepository repository,
                                        VectorIndexService vectorIndexService,
                                        VisionAnalysisService visionAnalysisService,
                                        ObjectMapper mapper,
                                        @Lazy GalleryService galleryService,
-                                       ObjectStorageService storageService) {
+                                       ObjectStorageService storageService,
+                                       org.springframework.jdbc.core.JdbcTemplate jdbc,
+                                       com.zzp.aiagent.core.CorePictureClient core) {
         this.repository = repository;
         this.vectorIndexService = vectorIndexService;
         this.visionAnalysisService = visionAnalysisService;
         this.mapper = mapper;
         this.galleryService = galleryService;
         this.storageService = storageService;
+        this.jdbc=jdbc;
+        this.core=core;
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyze(Long pictureId) {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
 
         GalleryPicture picture = galleryService.getById(pictureId);
-        byte[] imageBytes = storageService.download(picture.storageKey());
+        byte[] imageBytes = galleryService.downloadPicture(pictureId);
 
         String ext = picture.picFormat() != null ? picture.picFormat() : "png";
         String contentType = contentTypeFromExt(ext);
@@ -64,6 +71,7 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyzeDirect(GalleryPicture picture, byte[] imageBytes, String contentType) {
         ThrowUtils.throwIf(picture == null || picture.id() == null,
                 ErrorCode.PARAMS_ERROR, "图片信息不能为空");
@@ -74,6 +82,7 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyzeDirectWithBase64(GalleryPicture picture, String base64Data, String contentType) {
         ThrowUtils.throwIf(picture == null || picture.id() == null,
                 ErrorCode.PARAMS_ERROR, "图片信息不能为空");
@@ -82,9 +91,17 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
 
     private PictureAiProfile doAnalyze(GalleryPicture picture, String imageBase64, String contentType) {
         Long pictureId = picture.id();
+        jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","profile:"+pictureId);
+        var current=repository.findByPictureId(pictureId);
+        if(current.isPresent()){
+            reportAfterCommit(picture,current.get().vectorStatus());
+            return current.get();
+        }
 
         // 1. Call vision analysis
-        VisionAnalysisResult analysis = visionAnalysisService.analyze(null, imageBase64, null);
+        VisionAnalysisResult analysis;
+        try{analysis=visionAnalysisService.analyze(null, imageBase64, null);}
+        catch(RuntimeException failure){reportNow(picture,"FAILED","FAILED");throw failure;}
 
         // 2. Build indexText from GalleryPicture metadata
         String indexText = buildIndexText(picture, analysis);
@@ -112,12 +129,15 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
             log.warn("[ProfileService] 向量索引失败 pictureId={}，标记状态", pictureId, e);
             PictureAiProfile failed = saved.withVectorStatus(-1);
             repository.save(failed);
+            reportAfterCommit(picture,-1);
             return failed;
         }
 
-        return repository.findByPictureId(pictureId)
+        PictureAiProfile result=repository.findByPictureId(pictureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PROFILE_OPERATION_FAILED,
                         "画像保存后读取失败 pictureId=" + pictureId));
+        reportAfterCommit(picture,result.vectorStatus());
+        return result;
     }
 
     @Override
@@ -222,5 +242,18 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
             case "bmp" -> "image/bmp";
             default -> "image/png";
         };
+    }
+
+    private void reportAfterCommit(GalleryPicture picture,Integer vectorStatus){
+        Runnable report=()->reportNow(picture,"READY",vectorStatus!=null && vectorStatus==1?"READY":vectorStatus!=null && vectorStatus<0?"FAILED":"PENDING");
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive())
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){report.run();}});
+        else report.run();
+    }
+
+    private void reportNow(GalleryPicture picture,String profileStatus,String vectorStatus){
+        try{core.reportProfileStatus(picture.id(),Long.parseLong(picture.resourceVersion()),profileStatus,vectorStatus);}
+        catch(RuntimeException failure){log.warn("[ProfileService] core 状态回报失败 pictureId={}",picture.id(),failure);}
     }
 }

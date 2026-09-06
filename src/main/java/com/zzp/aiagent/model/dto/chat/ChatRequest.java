@@ -12,7 +12,7 @@ public record ChatRequest(
         String message,
 
         @Schema(description = "会话ID，不传则自动生成", example = "550e8400-e29b-41d4-a716-446655440000")
-        String chatId,
+        @com.fasterxml.jackson.annotation.JsonAlias("conversationId") String chatId,
 
         @Schema(description = "生成模式标志，true=基于历史对话生成图片", example = "false")
         Boolean generationMode,

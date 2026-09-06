@@ -494,6 +494,8 @@ public class ChatServiceImpl implements ChatService {
     }
 
     private static String newTurnId(String chatId) {
+        var accepted=com.zzp.aiagent.conversation.TurnExecutionContext.get();
+        if(accepted!=null)return accepted.id().toString();
         return chatId + ":" + UUID.randomUUID();
     }
 

@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
 
 /** Internal scheduled maintenance: the database selects expired CACHE rows, never caller supplied IDs/owners. */
 @Service
-@Profile("!test")
+@Profile("legacy-gallery & !test")
 @RequiredArgsConstructor
 public class ExpiredGalleryMaintenance {
     private final JdbcTemplate jdbc;

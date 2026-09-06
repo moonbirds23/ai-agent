@@ -42,4 +42,19 @@ class VectorOwnershipTest {
         }
         verifyNoInteractions(vectors);
     }
+
+    @Test void finalAuthorizationAndResourceVersionRemoveStaleVectorCandidates(){
+        var vectors=mock(VectorStore.class);var pictures=mock(GalleryPictureRepository.class);
+        Document candidate=Document.builder().id(UUID.randomUUID().toString()).text("secret")
+                .metadata(Map.of("_pictureId",99L,"ownerUserId",42L,"resourceVersion","1")).score(0.9).build();
+        when(vectors.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(candidate));
+        var service=new PgVectorIndexService(vectors,pictures);
+        try(var scope=UserExecutionContext.open(new VerifiedIdentity(42,"test",()->{}))){
+            when(pictures.findByIds(List.of(99L))).thenReturn(List.of());
+            assertThat(service.search("secret",5,0.1)).isEmpty();
+            var live=new GalleryPicture(99L,"/content",null,"live",null,null,List.of(),1L,1,1,1D,"png",42L,null,0,null,"UPLOAD",false,null,null,"MAIN","hash","PRIVATE","NOT_SUBMITTED","2");
+            when(pictures.findByIds(List.of(99L))).thenReturn(List.of(live));
+            assertThat(service.search("secret",5,0.1)).isEmpty();
+        }
+    }
 }

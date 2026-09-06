@@ -5,6 +5,7 @@ import com.zzp.aiagent.model.enums.StorageLocation;
 import java.time.LocalDateTime;
 import java.util.List;
 
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
 public record GalleryPicture(
         Long id,
         String url,
@@ -27,8 +28,16 @@ public record GalleryPicture(
         LocalDateTime createTime,
         LocalDateTime updateTime,
         String storageLocation,
-        String picHash
+        String picHash,
+        String visibility,
+        String reviewState,
+        String resourceVersion
 ) {
+    public GalleryPicture(Long id,String url,String thumbnailUrl,String name,String introduction,String category,List<String> tags,
+            Long picSize,Integer picWidth,Integer picHeight,Double picScale,String picFormat,Long userId,Long spaceId,Integer reviewStatus,
+            String picColor,String sourceType,Boolean favorited,LocalDateTime createTime,LocalDateTime updateTime,String storageLocation,String picHash){
+        this(id,url,thumbnailUrl,name,introduction,category,tags,picSize,picWidth,picHeight,picScale,picFormat,userId,spaceId,reviewStatus,picColor,sourceType,favorited,createTime,updateTime,storageLocation,picHash,"PRIVATE",reviewStatus!=null && reviewStatus==1?"APPROVED":"NOT_SUBMITTED",null);
+    }
     public GalleryPicture {
         if (storageLocation == null) storageLocation = StorageLocation.MAIN;
     }
@@ -53,14 +62,15 @@ public record GalleryPicture(
     /** Return a copy of this picture with a new url. */
     public GalleryPicture withOwner(long ownerId) {
         return new GalleryPicture(id,url,thumbnailUrl,name,introduction,category,tags,picSize,picWidth,picHeight,picScale,
-                picFormat,ownerId,spaceId,reviewStatus,picColor,sourceType,favorited,createTime,updateTime,storageLocation,picHash);
+                picFormat,ownerId,spaceId,reviewStatus,picColor,sourceType,favorited,createTime,updateTime,storageLocation,picHash,
+                visibility,reviewState,resourceVersion);
     }
 
     public GalleryPicture withUrl(String url) {
         return new GalleryPicture(id, url, thumbnailUrl, name, introduction, category,
                 tags, picSize, picWidth, picHeight, picScale, picFormat,
                 userId, spaceId, reviewStatus, picColor, sourceType, favorited,
-                createTime, updateTime, storageLocation, picHash);
+                createTime, updateTime, storageLocation, picHash,visibility,reviewState,resourceVersion);
     }
 
     /** Return a copy of this picture with the favorited flag and updateTime set to now. */
@@ -68,7 +78,7 @@ public record GalleryPicture(
         return new GalleryPicture(id, url, thumbnailUrl, name, introduction, category,
                 tags, picSize, picWidth, picHeight, picScale, picFormat,
                 userId, spaceId, reviewStatus, picColor, sourceType, favorited,
-                createTime, LocalDateTime.now(), storageLocation, picHash);
+                createTime, LocalDateTime.now(), storageLocation, picHash,visibility,reviewState,resourceVersion);
     }
 
     /** Return a copy with updated metadata (name, introduction, category, tags). */
@@ -77,6 +87,6 @@ public record GalleryPicture(
                 tags != null ? List.copyOf(tags) : this.tags,
                 picSize, picWidth, picHeight, picScale, picFormat,
                 userId, spaceId, reviewStatus, picColor, sourceType, favorited,
-                createTime, LocalDateTime.now(), storageLocation, picHash);
+                createTime, LocalDateTime.now(), storageLocation, picHash,visibility,reviewState,resourceVersion);
     }
 }

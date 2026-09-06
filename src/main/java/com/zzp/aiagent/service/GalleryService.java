@@ -12,6 +12,10 @@ public interface GalleryService {
 
     GalleryPicture upload(GalleryUploadRequest request);
 
+    default GalleryPicture saveGenerated(com.zzp.aiagent.model.dto.image.ImageGenerationResult result,String name) {
+        throw new UnsupportedOperationException("Generated persistence is unavailable");
+    }
+
     GalleryPicture importUrl(GalleryImportUrlRequest request);
 
     GalleryPageResult listAll(GalleryQueryRequest request);

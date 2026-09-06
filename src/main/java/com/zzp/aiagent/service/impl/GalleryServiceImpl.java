@@ -41,7 +41,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 
-@Profile("!test")
+@Profile("legacy-gallery & !test")
 @Service
 @Slf4j
 public class GalleryServiceImpl implements GalleryService {

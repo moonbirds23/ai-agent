@@ -11,8 +11,10 @@ public record ChatResponseVO(
                 example = "chat") String type,
         @Schema(description = "向用户展示的文本消息") String message,
         @Schema(description = "生成的图片URL，仅image_generated时有值") String imageUrl,
-        @Schema(description = "生成的图片base64，仅image_generated时有值") String imageBase64
+        @Schema(description = "生成的图片base64，仅image_generated时有值") String imageBase64,
+        String turnId
 ) {
+    public ChatResponseVO(String chatId,String type,String message,String imageUrl,String imageBase64){this(chatId,type,message,imageUrl,imageBase64,null);}
     public static ChatResponseVO textOnly(String chatId, String text) {
         return new ChatResponseVO(chatId, "chat", text, null, null);
     }

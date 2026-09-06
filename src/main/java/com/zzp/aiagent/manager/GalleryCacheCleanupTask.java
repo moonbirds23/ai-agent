@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 
 @Component
-@Profile("!test")
+@Profile("legacy-gallery & !test")
 @Slf4j
 @RequiredArgsConstructor
 public class GalleryCacheCleanupTask {

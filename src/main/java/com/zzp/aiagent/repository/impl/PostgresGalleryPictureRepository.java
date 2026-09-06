@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-@Profile("!test")
+@Profile("legacy-gallery & !test")
 @Slf4j
 public class PostgresGalleryPictureRepository implements GalleryPictureRepository {
 
