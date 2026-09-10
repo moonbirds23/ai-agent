@@ -5,6 +5,7 @@ import com.zzp.aiagent.exception.BusinessException;
 import com.zzp.aiagent.model.dto.memory.ChatMessageRecord;
 import com.zzp.aiagent.model.dto.memory.ImageRef;
 import com.zzp.aiagent.model.entity.GalleryPicture;
+import com.zzp.aiagent.model.vo.ChatResponseVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -25,6 +26,9 @@ import java.util.*;
  *   <li>撤权 / 删除 / 不可访问 → 替换为 {@code UNAVAILABLE} 占位，且不携带 name/url 等可辨识信息；</li>
  *   <li>core 不可用 / 响应无法确认 → fail-closed，同样按不可访问处理。</li>
  * </ul>
+ *
+ * <p>覆盖两条读取路径：历史消息 {@code GET .../messages} 与 turn 快照
+ * {@code GET .../turns}、{@code GET .../turns/{turnId}}（T4 补全）。
  *
  * <p>该关口只作用于展示层，绝不写回 {@code core.picture} 的归属、审核或版本状态。
  */
@@ -54,6 +58,31 @@ public class ConversationArtifactGuard {
         if (candidates.isEmpty()) return records;
         Set<Long> granted = authorize(candidates);
         return records.stream().map(record -> sanitize(record, granted)).toList();
+    }
+
+    /**
+     * 对一批 turn（{@code GET /api/v1/ai/conversations/{id}/turns}）做展示前再授权。
+     *
+     * <p>turn 的 {@code result} 里保存的 pictureId 与历史消息同源，同样只是「写入当时有权」；
+     * 这里批量一次 core 终审，撤权/删除/不可访问的 result 降级为 {@link #TYPE_UNAVAILABLE} 占位
+     * （type=UNAVAILABLE，且不返回 pictureId/imageUrl/imageBase64），绝不退回浏览器缓存。
+     */
+    public List<ConversationStore.TurnView> authorizeTurnsForDisplay(List<ConversationStore.TurnView> turns) {
+        if (turns == null) return List.of();
+        if (turns.isEmpty()) return turns;
+        Set<Long> candidates = new LinkedHashSet<>();
+        for (ConversationStore.TurnView turn : turns) {
+            if (turn != null) addPictureId(turn.result(), candidates);
+        }
+        if (candidates.isEmpty()) return turns;
+        Set<Long> granted = authorize(candidates);
+        return turns.stream().map(turn -> sanitize(turn, granted)).toList();
+    }
+
+    /** 单个 turn（{@code GET .../turns/{turnId}}）的同语义终审；不存在时原样返回 {@code null}。 */
+    public ConversationStore.TurnView authorizeTurnForDisplay(ConversationStore.TurnView turn) {
+        if (turn == null) return null;
+        return authorizeTurnsForDisplay(List.of(turn)).getFirst();
     }
 
     private Set<Long> authorize(Set<Long> ids) {
@@ -100,6 +129,25 @@ public class ConversationArtifactGuard {
                 log.debug("[ConversationArtifactGuard] 忽略非数字 pictureId 元数据");
             }
         }
+    }
+
+    private void addPictureId(ChatResponseVO result, Set<Long> ids) {
+        if (result != null && result.pictureId() != null) {
+            ids.add(result.pictureId());
+        }
+    }
+
+    /** turn 的 result 只暴露永久 pictureId；撤权后整段 result 降级为 UNAVAILABLE 占位。 */
+    private ConversationStore.TurnView sanitize(ConversationStore.TurnView turn, Set<Long> granted) {
+        ChatResponseVO result = turn.result();
+        if (result == null || result.pictureId() == null || granted.contains(result.pictureId())) {
+            return turn;
+        }
+        return new ConversationStore.TurnView(turn.turnId(), turn.conversationId(), turn.requestKey(), turn.sequence(),
+                turn.status(),
+                new ChatResponseVO(result.chatId(), TYPE_UNAVAILABLE, result.message(),
+                        null, null, result.turnId(), null, false),
+                turn.createdAt(), turn.updatedAt());
     }
 
     private ChatMessageRecord sanitize(ChatMessageRecord record, Set<Long> granted) {

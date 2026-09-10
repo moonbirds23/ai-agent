@@ -176,13 +176,19 @@ class ReferenceImageNormalizerTest {
         }
 
         @Test
-        @DisplayName("显式 role 被大写归一化，白名单外的 role 被拒绝")
-        void normalizesAndValidatesRole() {
-            assertThat(ReferenceImageNormalizer.normalize(List.of(raw(1L, "color", png(512, 512)))))
-                    .singleElement().extracting(ReferenceImageInput::role).isEqualTo("COLOR");
+        @DisplayName("显式 role 被去空格大写归一化")
+        void normalizesRole() {
+            assertThat(ReferenceImageNormalizer.normalize(List.of(raw(1L, " style ", png(512, 512)))))
+                    .singleElement().extracting(ReferenceImageInput::role).isEqualTo("STYLE");
+        }
 
-            assertBusinessCode(() -> ReferenceImageNormalizer.normalize(
-                    List.of(raw(1L, "FACE", png(512, 512)))), ErrorCode.PARAMS_ERROR);
+        @Test
+        @DisplayName("T4 角色收敛：已下线的 COLOR/COMPOSITION 与任何未知角色都在归一化期拒绝")
+        void rejectsRetiredAndUnknownRoles() {
+            for (String role : List.of("color", "COMPOSITION", "FACE")) {
+                assertBusinessCode(() -> ReferenceImageNormalizer.normalize(
+                        List.of(raw(1L, role, png(512, 512)))), ErrorCode.PARAMS_ERROR);
+            }
         }
     }
 

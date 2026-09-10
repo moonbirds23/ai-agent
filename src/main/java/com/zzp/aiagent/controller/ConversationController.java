@@ -17,12 +17,18 @@ public class ConversationController {
     private final com.zzp.aiagent.conversation.ConversationStore conversations;
     private final com.zzp.aiagent.conversation.ConversationArtifactGuard artifacts;
     @PostMapping public BaseResponse<?> create(){return ResultUtils.success(java.util.Map.of("conversationId",conversations.create()));}
-    @GetMapping("/{conversationId}/turns/{turnId}") public BaseResponse<?> turn(@PathVariable String conversationId,@PathVariable String turnId){return ResultUtils.success(conversations.status(conversationId,turnId));}
+    @GetMapping("/{conversationId}/turns/{turnId}")
+    public BaseResponse<?> turn(@PathVariable String conversationId,@PathVariable String turnId){
+        // T4：turn 的 result（pictureId/imageUrl）只是「写入当时有权」，展示前同样要经 core 终审；
+        // 撤权/删除 → result 降级为 UNAVAILABLE 占位，客户端拿不到可拼旧 URL 的字段。
+        return ResultUtils.success(artifacts.authorizeTurnForDisplay(conversations.status(conversationId,turnId)));
+    }
     @GetMapping("/{conversationId}/turns")
     public BaseResponse<?> turns(@PathVariable String conversationId,
             @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){
         ThrowUtils.throwIf(page<1 || pageSize<1 || pageSize>100,com.zzp.aiagent.exception.ErrorCode.PARAMS_ERROR);
-        return ResultUtils.success(conversations.list(conversationId,Math.multiplyExact(page-1,pageSize),pageSize));
+        return ResultUtils.success(artifacts.authorizeTurnsForDisplay(
+                conversations.list(conversationId,Math.multiplyExact(page-1,pageSize),pageSize)));
     }
     @PostMapping("/{conversationId}/turns/{turnId}/cancel")
     public BaseResponse<?> cancel(@PathVariable String conversationId,@PathVariable String turnId){

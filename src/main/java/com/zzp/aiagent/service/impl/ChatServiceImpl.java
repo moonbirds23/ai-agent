@@ -699,28 +699,53 @@ public class ChatServiceImpl implements ChatService {
     // ── G4.4 显式参考生图路由（最小接入） ──────────────────────────
 
     /**
-     * 只有「显式要求参考生图」的请求才走 G4.4 编排：{@code mode=image_generation} 且带显式参考图，
-     * 或显式声明 {@code generationMethod=REFERENCE_IMAGE}。
+     * T4 路由判据（收紧为 AND）：参考生图必须<b>同时</b>满足
+     * {@code mode=image_generation} 且携带 1~3 张显式参考图。
      *
-     * <p>以下情况一律返回 {@code false}，请求继续走既有链路（auto/文生图/工具）：
-     * 无参考图、显式要求 {@code TEXT_TO_IMAGE}、feature flag 关闭、未注入编排依赖。
+     * <p>相对 G4.4 的修正是删掉了 {@code || generationMethod=REFERENCE_IMAGE} 这一个 OR 分支：
+     * 只有 {@code generationMethod} 的请求不再被当成参考生图（此前 chat/auto 模式会被误触发，
+     * 绕过用户选择的工作模式）。此时按下列规则处理：
+     * <ul>
+     *   <li>显式声明 {@code REFERENCE_IMAGE} 却不在生图模式：契约自相矛盾，
+     *       {@code PARAMS_ERROR}（不进入编排，也绝不静默降级去调用任何供应商）；</li>
+     *   <li>其它情况（未声明方法、{@code AUTO}、{@code TEXT_TO_IMAGE}）：返回 {@code false}，
+     *       继续走既有 agent/文生图链路，TokenHub 参考生图调用次数为 0。</li>
+     * </ul>
+     *
+     * <p>其余返回 {@code false} 的情况：feature flag 关闭、未注入编排依赖、无参考图。
      * 因此关闭 feature flag 即可完整回滚到 G4 之前的文生图行为。
+     *
+     * <p>参考生图固定永久保存到图库（T4），显式 {@code saveGeneratedToGallery=false} 属契约冲突，
+     * 在进入编排前就以 {@code PARAMS_ERROR} 拒绝。
      */
     private boolean referenceImageRouteApplies(ChatRequest request) {
         if (imageCreationService == null || !imageCreationService.isReferenceImageEnabled()) {
             return false;
         }
+        String mode = request.mode() == null ? "" : request.mode().trim().toLowerCase(java.util.Locale.ROOT);
+        String method = request.generationMethod() == null
+                ? "" : request.generationMethod().trim().toUpperCase(java.util.Locale.ROOT);
+        boolean imageGenerationMode = ChatRequest.MODE_IMAGE_GENERATION.equals(mode);
+        boolean referenceMethod = ChatRequest.GENERATION_METHOD_REFERENCE_IMAGE.equals(method);
+
+        // AND 的第一半：不是生图模式就绝不进入参考生图编排，也不得调用 TokenHub。
+        ThrowUtils.throwIf(referenceMethod && !imageGenerationMode, ErrorCode.PARAMS_ERROR,
+                "generationMethod=REFERENCE_IMAGE 必须同时声明 mode=image_generation");
+        if (!imageGenerationMode) {
+            return false;
+        }
+
         List<Long> referenceIds = request.referencePictureIds();
         if (referenceIds == null || referenceIds.isEmpty()) {
             return false;
         }
-        String method = request.generationMethod() == null
-                ? "" : request.generationMethod().trim().toUpperCase(java.util.Locale.ROOT);
         if (ChatRequest.GENERATION_METHOD_TEXT_TO_IMAGE.equals(method)) {
             return false;
         }
-        return ChatRequest.MODE_IMAGE_GENERATION.equals(request.mode())
-                || ChatRequest.GENERATION_METHOD_REFERENCE_IMAGE.equals(method);
+        // 参考生图结果一律永久保存：不接受显式关闭（true/null 均按保存处理）。
+        ThrowUtils.throwIf(Boolean.FALSE.equals(request.saveGeneratedToGallery()), ErrorCode.PARAMS_ERROR,
+                "参考生图固定保存到图库，不接受 saveGeneratedToGallery=false");
+        return true;
     }
 
     /** 非流式参考生图：编排成功即返回 {@code image_generated}，失败按稳定业务码抛出。 */
@@ -733,11 +758,15 @@ public class ChatServiceImpl implements ChatService {
                         request.referenceBindings(),
                         request.generationMethod(),
                         turnId,
-                        referenceGenerationKey(turnId)));
+                        referenceGenerationKey(turnId),
+                        // 风格模板引用直接透传：{@code system:<code>} / {@code user:<uuid>}，
+                        // 也兼容旧裸系统 code；是否可用由 TemplatePromptAssembler 按 owner 解析。
+                        request.styleTemplateCode()));
         String text = "已根据 " + result.referenceCount() + " 张参考图生成图片，并保存到图库。";
         writeTrustedMemoryObserved(chatId, turnId, request.message(), text,
                 VerificationResult.success(text, Map.of("pictureId", result.pictureId())),
                 request.referencePictureIds());
+        // 参考生图固定永久保存：savedToGallery 恒为 true，返回值只暴露永久 pictureId/URL。
         return ChatResponseVO.imageGenerated(chatId, result.imageUrl(), null, text,
                 result.pictureId(), true);
     }

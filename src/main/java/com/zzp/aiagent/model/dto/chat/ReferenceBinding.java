@@ -15,7 +15,8 @@ import java.util.Set;
  *
  * <p>Stage G 冻结语义（见 {@code docs/api-contract.md}）：
  * <ul>
- *   <li>role 首版只开放 {@code SUBJECT} / {@code STYLE} / {@code COLOR} / {@code COMPOSITION} 四个值；</li>
+ *   <li>邀请制 Alpha 只开放 {@code SUBJECT} / {@code STYLE} 两个值（T4 角色收敛）；
+ *       {@code COLOR} / {@code COMPOSITION} 视为非法值，即使历史草稿或旧客户端仍会提交；</li>
  *   <li>{@code referenceBindings} 必须与 {@code referencePictureIds} 一一对应且 ID 集合完全一致；</li>
  *   <li>未传 bindings 时第一张默认 {@code SUBJECT}，其余默认 {@code STYLE}；</li>
  *   <li>1~3 张是产品输入上限，空 ID 与重复 ID 一律拒绝。</li>
@@ -28,21 +29,26 @@ public record ReferenceBinding(
         @Schema(description = "参考图 ID", example = "1024")
         Long pictureId,
 
-        @Schema(description = "参考角色: SUBJECT/STYLE/COLOR/COMPOSITION", example = "SUBJECT")
+        @Schema(description = "参考角色: SUBJECT/STYLE", example = "SUBJECT")
         String role
 ) {
 
     public static final String ROLE_SUBJECT = "SUBJECT";
     public static final String ROLE_STYLE = "STYLE";
+    /**
+     * 已下线角色常量：{@code COLOR} / {@code COMPOSITION} 不再属于白名单，提交一律 {@code PARAMS_ERROR}。
+     *
+     * <p>常量保留只为兼容「读取历史绑定」的调用方（例如参考角色中文说明的 switch），
+     * 任何写入/生成路径都必须先过 {@link #ALLOWED_ROLES}。
+     */
     public static final String ROLE_COLOR = "COLOR";
     public static final String ROLE_COMPOSITION = "COMPOSITION";
 
     /** 参考生图输入上限，与 G0 冻结语义一致。 */
     public static final int MAX_REFERENCES = 3;
 
-    /** 首版开放的 role 白名单。 */
-    public static final Set<String> ALLOWED_ROLES =
-            Set.of(ROLE_SUBJECT, ROLE_STYLE, ROLE_COLOR, ROLE_COMPOSITION);
+    /** 邀请制 Alpha 开放的 role 白名单：只有主体参考与风格参考。 */
+    public static final Set<String> ALLOWED_ROLES = Set.of(ROLE_SUBJECT, ROLE_STYLE);
 
     /** role 是否在冻结白名单内（大小写与首尾空格不敏感）。 */
     public static boolean isAllowedRole(String role) {

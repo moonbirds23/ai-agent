@@ -49,13 +49,18 @@ public interface ImageCreationService {
     /**
      * 一次参考生图编排入参。
      *
-     * @param prompt              生成指令（用户原始意图，非空）
+     * <p>注意这里<b>没有</b>「是否保存到图库」开关：参考生图固定永久保存（T4），
+     * 调用方在 HTTP 层已经拒绝显式 {@code saveGeneratedToGallery=false}。
+     *
+     * @param prompt              生成指令（用户原始意图，非空；模板合并前的原文）
      * @param dimensions          目标尺寸，形如 {@code 1024x1024}；空则取供应商默认
      * @param referencePictureIds 请求声明的参考图 ID（1~3 张）
      * @param referenceBindings   参考图绑定；可为空，空则按契约默认第一张 SUBJECT、其余 STYLE
      * @param generationMethod    生成方式，AUTO/REFERENCE_IMAGE 合法，TEXT_TO_IMAGE 拒绝
      * @param turnId              已受理 turn 的 ID，用于审核 subjectRef 与保存的幂等归属
      * @param idempotencyKey      保存幂等键，复用 turn key
+     * @param templateRef         风格模板引用 {@code system:<code>} / {@code user:<uuid>}；
+     *                            可空（不使用模板）。解析失败按「没有模板」处理，不报错。
      */
     record ImageCreationCommand(
             String prompt,
@@ -64,11 +69,20 @@ public interface ImageCreationService {
             List<ReferenceBinding> referenceBindings,
             String generationMethod,
             String turnId,
-            String idempotencyKey
+            String idempotencyKey,
+            String templateRef
     ) {
         public ImageCreationCommand {
             referencePictureIds = referencePictureIds == null ? List.of() : List.copyOf(referencePictureIds);
             referenceBindings = referenceBindings == null ? List.of() : List.copyOf(referenceBindings);
+        }
+
+        /** 兼容 G4.4 既有签名：等价于不使用风格模板。 */
+        public ImageCreationCommand(String prompt, String dimensions, List<Long> referencePictureIds,
+                                    List<ReferenceBinding> referenceBindings, String generationMethod,
+                                    String turnId, String idempotencyKey) {
+            this(prompt, dimensions, referencePictureIds, referenceBindings, generationMethod,
+                    turnId, idempotencyKey, null);
         }
     }
 

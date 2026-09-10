@@ -112,6 +112,69 @@ class ConversationArtifactGuardTest {
         verifyNoInteractions(core);
     }
 
+    // ── T4：turn 快照（GET /turns 与 /turns/{turnId}）同样要终审 ────────
+
+    @Test
+    void grantedTurnResultIsReturnedUnchanged() {
+        when(core.authorize(anyList())).thenReturn(List.of(picture(42L)));
+        var turn = turnOf("SUCCEEDED", 42L);
+
+        assertThat(guard.authorizeTurnsForDisplay(List.of(turn))).containsExactly(turn);
+        assertThat(guard.authorizeTurnForDisplay(turn)).isSameAs(turn);
+    }
+
+    @Test
+    void revokedTurnResultBecomesUnavailablePlaceholderWithoutIdentifiableFields() {
+        when(core.authorize(anyList())).thenReturn(List.of());
+
+        var sanitized = guard.authorizeTurnForDisplay(turnOf("SUCCEEDED", 42L));
+
+        assertThat(sanitized.turnId()).isEqualTo(TURN_ID);
+        assertThat(sanitized.status()).isEqualTo("SUCCEEDED");
+        assertThat(sanitized.result().type()).isEqualTo(ConversationArtifactGuard.TYPE_UNAVAILABLE);
+        assertThat(sanitized.result().pictureId()).isNull();
+        assertThat(sanitized.result().imageUrl()).isNull();
+        assertThat(sanitized.result().imageBase64()).isNull();
+        assertThat(sanitized.result().savedToGallery()).isFalse();
+        // 其余展示字段保留，前端据此渲染「图片已不可用」而不是空白。
+        assertThat(sanitized.result().message()).isEqualTo("已生成图片");
+    }
+
+    @Test
+    void onlyRevokedTurnsAreDegradedAndTurnIdsAreAuthorizedInOneBatch() {
+        when(core.authorize(anyList())).thenReturn(List.of(picture(42L)));
+
+        var out = guard.authorizeTurnsForDisplay(List.of(turnOf("SUCCEEDED", 42L), turnOf("SUCCEEDED", 43L)));
+
+        assertThat(out.get(0).result().pictureId()).isEqualTo(42L);
+        assertThat(out.get(1).result().pictureId()).isNull();
+        verify(core).authorize(argThat(ids -> new HashSet<>(ids).equals(Set.of(42L, 43L))));
+    }
+
+    @Test
+    void turnsWithoutPictureIdsOrCoreOutageNeverLeakAStaleUrl() {
+        // 无 pictureId 的 turn（普通对话）完全不触发 core。
+        assertThat(guard.authorizeTurnsForDisplay(List.of(turnOf("SUCCEEDED", null)))).hasSize(1);
+        assertThat(guard.authorizeTurnsForDisplay(List.of())).isEmpty();
+        assertThat(guard.authorizeTurnsForDisplay(null)).isEmpty();
+        assertThat(guard.authorizeTurnForDisplay(null)).isNull();
+        verifyNoInteractions(core);
+
+        // core 不可用 → fail-closed：不回退历史 URL/浏览器缓存。
+        when(core.authorize(anyList())).thenThrow(new BusinessException(ErrorCode.SYSTEM_ERROR, "core down"));
+        assertThat(guard.authorizeTurnForDisplay(turnOf("SUCCEEDED", 42L)).result().pictureId()).isNull();
+    }
+
+    private static final UUID TURN_ID = UUID.fromString("00000000-0000-0000-0000-0000000000aa");
+
+    private static ConversationStore.TurnView turnOf(String status, Long pictureId) {
+        return new ConversationStore.TurnView(TURN_ID, UUID.randomUUID(), "request-key", 1L, status,
+                new com.zzp.aiagent.model.vo.ChatResponseVO("conversation", "image_generated", "已生成图片",
+                        pictureId == null ? null : "/api/v1/pictures/" + pictureId + "/content", null,
+                        TURN_ID.toString(), pictureId, true),
+                java.time.OffsetDateTime.now(), java.time.OffsetDateTime.now());
+    }
+
     private static ChatMessageRecord recordOf(List<ImageRef> refs, Map<String, Object> metadata, Map<String, Object> result) {
         return new ChatMessageRecord(1L, "user-7:conversation", "ASSISTANT", "assistant reply",
                 refs, metadata, LocalDateTime.now(), "turn-1", result);

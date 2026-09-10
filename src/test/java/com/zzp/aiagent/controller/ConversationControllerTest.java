@@ -3,6 +3,8 @@ package com.zzp.aiagent.controller;
 import com.zzp.aiagent.common.BaseResponse;
 import com.zzp.aiagent.conversation.ConversationArtifactGuard;
 import com.zzp.aiagent.conversation.ConversationStore;
+import com.zzp.aiagent.exception.BusinessException;
+import com.zzp.aiagent.exception.ErrorCode;
 import com.zzp.aiagent.manager.RedisChatMemory;
 import com.zzp.aiagent.model.dto.memory.ChatMessageRecord;
 import com.zzp.aiagent.model.dto.memory.ImageRef;
@@ -21,7 +23,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 /**
@@ -89,5 +94,46 @@ class ConversationControllerTest {
         verify(artifacts).authorizeForDisplay(argThat(records -> records.size() == 1
                 && conversationId.toString().equals(records.getFirst().conversationId())
                 && "turn-1".equals(records.getFirst().turnId())));
+    }
+
+    // ── T4：turn 快照读取同样经 ConversationArtifactGuard 再授权 ─────────
+
+    @Test
+    void turnsListIsCoreReauthorizedBeforeItReachesTheClient() {
+        var stored = List.of(turn("SUCCEEDED", 42L));
+        var revoked = List.of(turn(ConversationArtifactGuard.TYPE_UNAVAILABLE, 42L));
+        when(conversations.list("c-1", 0, 20)).thenReturn(stored);
+        when(artifacts.authorizeTurnsForDisplay(stored)).thenReturn(revoked);
+
+        BaseResponse<?> response = controller.turns("c-1", 1, 20);
+
+        assertThat((List<?>) response.getData()).isEqualTo(revoked);
+        verify(conversations).list("c-1", 0, 20);
+        verify(artifacts).authorizeTurnsForDisplay(stored);
+    }
+
+    @Test
+    void singleTurnIsCoreReauthorizedAndPaginatedGuardRejectsBadPages() {
+        var stored = turn("SUCCEEDED", 42L);
+        when(conversations.status("c-1", "t-1")).thenReturn(stored);
+        when(artifacts.authorizeTurnForDisplay(stored)).thenReturn(stored);
+
+        assertThat(controller.turn("c-1", "t-1").getData()).isSameAs(stored);
+        verify(artifacts).authorizeTurnForDisplay(stored);
+
+        // 非法分页在触达 ConversationStore 之前就被拒绝。
+        assertThatThrownBy(() -> controller.turns("c-1", 0, 20))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.PARAMS_ERROR.getCode()));
+        verify(conversations, never()).list(anyString(), anyInt(), anyInt());
+    }
+
+    private static ConversationStore.TurnView turn(String type, Long pictureId) {
+        UUID turnId = UUID.fromString("00000000-0000-0000-0000-0000000000aa");
+        return new ConversationStore.TurnView(turnId, UUID.randomUUID(), "request-key", 1L, "SUCCEEDED",
+                new com.zzp.aiagent.model.vo.ChatResponseVO("c-1", type, "已生成图片",
+                        pictureId == null ? null : "/api/v1/pictures/" + pictureId + "/content", null,
+                        turnId.toString(), pictureId, true),
+                java.time.OffsetDateTime.now(), java.time.OffsetDateTime.now());
     }
 }

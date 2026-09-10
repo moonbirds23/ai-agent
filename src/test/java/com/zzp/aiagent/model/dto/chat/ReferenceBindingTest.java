@@ -16,8 +16,8 @@ import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * <h3>测试目的</h3>
- * 验证 Stage G 冻结的 referenceBindings / generationMethod 契约形状：role 四值白名单、
- * 空 ID 与重复 ID 拒绝、3 张上限、默认角色映射。
+ * 验证 Stage G 冻结的 referenceBindings / generationMethod 契约形状：role 两值白名单
+ * （T4 收敛为 SUBJECT/STYLE）、空 ID 与重复 ID 拒绝、3 张上限、默认角色映射。
  *
  * <h3>测试分类</h3>
  * 纯单元测试，无 Spring 上下文、无网络。
@@ -26,18 +26,33 @@ import static org.assertj.core.api.Assertions.tuple;
 class ReferenceBindingTest {
 
     @Nested
-    @DisplayName("role 四值白名单")
+    @DisplayName("role 两值白名单（T4 角色收敛）")
     class RoleWhitelist {
 
         @Test
-        @DisplayName("SUBJECT/STYLE/COLOR/COMPOSITION 四个值全部接受")
-        void acceptsAllFourFrozenRoles() {
-            for (String role : List.of("SUBJECT", "STYLE", "COLOR", "COMPOSITION")) {
+        @DisplayName("只接受 SUBJECT/STYLE 两个值")
+        void acceptsOnlySubjectAndStyle() {
+            for (String role : List.of("SUBJECT", "STYLE")) {
                 assertThat(ReferenceBinding.isAllowedRole(role)).isTrue();
                 List<ReferenceBinding> validated =
                         ReferenceBinding.validate(List.of(1L), List.of(new ReferenceBinding(1L, role)));
                 assertThat(validated).singleElement()
                         .extracting(ReferenceBinding::role).isEqualTo(role);
+            }
+        }
+
+        @Test
+        @DisplayName("已下线的 COLOR/COMPOSITION 视为非法：白名单拒绝且校验报 PARAMS_ERROR")
+        void retiredRolesAreRejected() {
+            assertThat(ReferenceBinding.ALLOWED_ROLES)
+                    .containsExactlyInAnyOrder(ReferenceBinding.ROLE_SUBJECT, ReferenceBinding.ROLE_STYLE);
+
+            for (String role : List.of("COLOR", "COMPOSITION", "color", " composition ")) {
+                assertThat(ReferenceBinding.isAllowedRole(role)).isFalse();
+                assertThatThrownBy(() ->
+                        ReferenceBinding.validate(List.of(1L), List.of(new ReferenceBinding(1L, role))))
+                        .isInstanceOfSatisfying(BusinessException.class,
+                                e -> assertThat(e.getCode()).isEqualTo(ErrorCode.PARAMS_ERROR.getCode()));
             }
         }
 
@@ -189,14 +204,14 @@ class ReferenceBindingTest {
             ChatRequest request = mapper.readValue("""
                     {"message":"生成一张图","chatId":"c-1","generationMode":false,
                      "mode":"image_generation","referencePictureIds":[1,2],
-                     "referenceBindings":[{"pictureId":1,"role":"SUBJECT"},{"pictureId":2,"role":"COLOR"}],
+                     "referenceBindings":[{"pictureId":1,"role":"SUBJECT"},{"pictureId":2,"role":"STYLE"}],
                      "saveGeneratedToGallery":true,"generationMethod":"REFERENCE_IMAGE"}
                     """, ChatRequest.class);
 
             assertThat(request.referencePictureIds()).containsExactly(1L, 2L);
             assertThat(request.referenceBindings())
                     .extracting(ReferenceBinding::pictureId, ReferenceBinding::role)
-                    .containsExactly(tuple(1L, "SUBJECT"), tuple(2L, "COLOR"));
+                    .containsExactly(tuple(1L, "SUBJECT"), tuple(2L, "STYLE"));
             assertThat(request.generationMethod()).isEqualTo("REFERENCE_IMAGE");
             assertThat(request.saveGeneratedToGallery()).isTrue();
         }

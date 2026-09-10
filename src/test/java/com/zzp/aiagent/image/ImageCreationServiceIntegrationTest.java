@@ -17,6 +17,8 @@ import com.zzp.aiagent.service.ImageCreationService.ImageCreationResult;
 import com.zzp.aiagent.service.PictureAiProfileService;
 import com.zzp.aiagent.service.ReferenceImageProvider;
 import com.zzp.aiagent.service.ReferenceImageProvider.ReferenceImageRequest;
+import com.zzp.aiagent.service.StyleTemplateCatalog;
+import com.zzp.aiagent.service.TemplatePromptAssembler;
 import com.zzp.aiagent.service.impl.ImageCreationServiceImpl;
 import com.zzp.aiagent.usage.UsageAction;
 import com.zzp.aiagent.usage.UsageLimitException;
@@ -51,8 +53,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -110,6 +115,8 @@ class ImageCreationServiceIntegrationTest {
     private UsageSecondaryActionService usage;
     private UsageReservation reservation;
     private ImageCreationService service;
+    /** 真实的合并+审核组件：审核客户端与模板目录为替身，保证「非 PASS 不触达下载/预占/供应商」。 */
+    private TemplatePromptAssembler promptAssembler;
 
     private byte[] referenceBytes;
     private byte[] generatedBytes;
@@ -132,6 +139,10 @@ class ImageCreationServiceIntegrationTest {
         policy.setReservedCostMicros(120_000);
         properties.getActions().put(UsageAction.REFERENCE_TO_IMAGE, policy);
         usage = new UsageSecondaryActionService(reservations, admission, properties);
+
+        StyleTemplateCatalog catalog = mock(StyleTemplateCatalog.class);
+        when(catalog.resolve(anyLong(), nullable(String.class))).thenReturn(Optional.empty());
+        promptAssembler = new TemplatePromptAssembler(catalog, safety);
 
         turnId = UUID.randomUUID();
         TurnExecutionContext.set(new TurnExecutionContext(turnId, CONVERSATION_KEY));
@@ -330,9 +341,12 @@ class ImageCreationServiceIntegrationTest {
         BusinessException failure = assertRejected(() -> service.create(command()), ErrorCode.CONTENT_BLOCKED);
         assertThat(failure.getMessage()).contains("不支持的词汇");
 
-        // 审核发生在授权之后、下载之前，且带上了 turn 与幂等键作为 subjectRef。
+        // 审核发生在授权之后、下载之前，且带上了 turn 与幂等键作为 subjectRef；
+        // 送审文本是「用户 prompt + 参考角色说明」的合并结果（T4 起由 TemplatePromptAssembler 生成）。
         verify(pictures).authorize(List.of(MINE, MINE_2));
-        verify(safety).requireSafeText(PROMPT, turnId.toString(), "reference-image:" + coreKey());
+        verify(safety).requireSafeText(argThat(text -> text.startsWith(PROMPT)
+                        && text.contains("参考图说明：") && text.contains("第 1 张：SUBJECT")),
+                eq(turnId.toString()), eq("reference-image:" + coreKey()));
         verify(pictures, never()).content(any());
         verify(provider, never()).generate(any());
         verify(pictures, never()).upload(any(), anyString(), anyString(), anyBoolean(), anyString(), any());
@@ -507,7 +521,7 @@ class ImageCreationServiceIntegrationTest {
         when(permissiveUsage.execute(any(), any())).thenAnswer(invocation ->
                 ((java.util.concurrent.Callable<?>) invocation.getArgument(1)).call());
         ImageCreationService bypassed = new ImageCreationServiceImpl(
-                pictures, safety, provider, permissiveUsage, profiles, true, FOOTNOTE);
+                pictures, provider, permissiveUsage, profiles, promptAssembler, true, FOOTNOTE);
 
         ImageCreationResult first = bypassed.create(command());
         ImageCreationResult second = bypassed.create(command());
@@ -615,7 +629,7 @@ class ImageCreationServiceIntegrationTest {
     // ── helpers ───────────────────────────────────────────────────────
 
     private ImageCreationService service(boolean enabled) {
-        return new ImageCreationServiceImpl(pictures, safety, provider, usage, profiles, enabled, FOOTNOTE);
+        return new ImageCreationServiceImpl(pictures, provider, usage, profiles, promptAssembler, enabled, FOOTNOTE);
     }
 
     private ImageCreationCommand command() {
