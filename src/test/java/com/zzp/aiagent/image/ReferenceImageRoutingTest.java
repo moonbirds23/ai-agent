@@ -114,14 +114,21 @@ class ReferenceImageRoutingTest {
     }
 
     @Test
-    @DisplayName("feature flag 关闭：请求继续走既有 agent 链路（G4 前行为完整回滚）")
-    void disabledFlagKeepsTheLegacyAgentPath() {
+    @DisplayName("feature flag 关闭：参考生图候选请求显式拒绝，不降级、不生成、不计费")
+    void disabledFlagRejectsReferenceRequestWithoutLegacyFallback() {
         when(imageCreationService.isReferenceImageEnabled()).thenReturn(false);
 
-        ChatResponseVO response = chatService.chat(referenceRequest(ChatRequest.GENERATION_METHOD_AUTO), CHAT_ID);
+        assertThatThrownBy(() -> chatService.chat(
+                referenceRequest(ChatRequest.GENERATION_METHOD_AUTO), CHAT_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(error -> {
+                    assertThat(((BusinessException) error).getCode())
+                            .isEqualTo(ErrorCode.AI_MODEL_UNAVAILABLE.getCode());
+                    assertThat(error.getMessage()).contains("参考生图未开放");
+                });
 
-        assertThat(response.type()).isEqualTo("chat");
-        verify(workflowEngine).execute(any(), any(TaskPlan.class));
+        verify(workflowEngine, never()).plan(any(), anyString(), anyString());
+        verify(workflowEngine, never()).execute(any(), any(TaskPlan.class));
         verify(imageCreationService, never()).create(any());
     }
 

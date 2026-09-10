@@ -712,16 +712,14 @@ public class ChatServiceImpl implements ChatService {
      *       继续走既有 agent/文生图链路，TokenHub 参考生图调用次数为 0。</li>
      * </ul>
      *
-     * <p>其余返回 {@code false} 的情况：feature flag 关闭、未注入编排依赖、无参考图。
-     * 因此关闭 feature flag 即可完整回滚到 G4 之前的文生图行为。
+     * <p>当请求已经满足“生图模式 + 参考图”的候选条件时，feature flag 关闭或编排依赖
+     * 不可用必须显式拒绝，不能静默退回旧 Agent/文生图链路。否则用户会误以为参考图已生效，
+     * 同时产生一次无意义的普通文生图费用。
      *
      * <p>参考生图固定永久保存到图库（T4），显式 {@code saveGeneratedToGallery=false} 属契约冲突，
      * 在进入编排前就以 {@code PARAMS_ERROR} 拒绝。
      */
     private boolean referenceImageRouteApplies(ChatRequest request) {
-        if (imageCreationService == null || !imageCreationService.isReferenceImageEnabled()) {
-            return false;
-        }
         String mode = request.mode() == null ? "" : request.mode().trim().toLowerCase(java.util.Locale.ROOT);
         String method = request.generationMethod() == null
                 ? "" : request.generationMethod().trim().toUpperCase(java.util.Locale.ROOT);
@@ -742,6 +740,8 @@ public class ChatServiceImpl implements ChatService {
         if (ChatRequest.GENERATION_METHOD_TEXT_TO_IMAGE.equals(method)) {
             return false;
         }
+        ThrowUtils.throwIf(imageCreationService == null || !imageCreationService.isReferenceImageEnabled(),
+                ErrorCode.AI_MODEL_UNAVAILABLE, "参考生图未开放");
         // 参考生图结果一律永久保存：不接受显式关闭（true/null 均按保存处理）。
         ThrowUtils.throwIf(Boolean.FALSE.equals(request.saveGeneratedToGallery()), ErrorCode.PARAMS_ERROR,
                 "参考生图固定保存到图库，不接受 saveGeneratedToGallery=false");
