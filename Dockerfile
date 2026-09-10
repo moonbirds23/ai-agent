@@ -13,6 +13,8 @@ RUN mvn package -DskipTests -B -q
 
 # ── Stage 2: Runtime ──────────────────────────────────────────
 FROM eclipse-temurin:21-jre-alpine
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF
 
 # HEALTHCHECK 需要 wget
 RUN apk add --no-cache wget && \
