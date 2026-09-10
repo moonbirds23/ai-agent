@@ -134,7 +134,7 @@ class UsageAdmissionServiceTest {
         return new RateLimitProperties(60_000, 10, 10, 30, 30, 10,
                 enabled, "v2", 45_000, 2, 5,
                 Map.of("TEXT_CHAT", 7), 1,
-                Map.of("ZHIPU/GLM-4-FLASH", 3));
+                Map.of("ZHIPU_GLM-4-FLASH", 3));
     }
 
     private static AdmissionRequest request(boolean paid) {
