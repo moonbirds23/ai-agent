@@ -40,7 +40,7 @@ class ConversationStoreIntegrationTest {
         var turn=store.begin(null,"request-1","a".repeat(64));var execution=turn.execution();
         try(var scope=TurnExecutionContext.open(execution)){history.saveBatch(List.of(new ChatMessageRecord(turn.key(),"USER","question"),new ChatMessageRecord(turn.key(),"ASSISTANT","answer")));}
         assertThat(history.countByConversation(turn.key())).isZero();
-        var response=new ChatResponseVO(turn.conversationId().toString(),"chat","answer",null,null,turn.id().toString());
+        var response=new ChatResponseVO(turn.conversationId().toString(),"chat","answer",null,null,turn.id().toString(),null,null);
         store.complete(turn,execution,response);
         assertThat(history.findByConversation(turn.key(),10)).extracting(ChatMessageRecord::content).containsExactly("question","answer");
         assertThat(store.begin(null,"request-1","a".repeat(64)).result()).isEqualTo(response);
@@ -51,7 +51,7 @@ class ConversationStoreIntegrationTest {
         execution.stage(List.of(new ChatMessageRecord(turn.key(),"USER","first"),new ChatMessageRecord(turn.key(),"INVALID","bad")));
         assertThatThrownBy(()->store.complete(turn,execution,ChatResponseVO.textOnly(turn.key(),"answer"))).isInstanceOf(RuntimeException.class);
         assertThat(history.countByConversation(turn.key())).isZero();
-        assertThat(store.status(turn.conversationId().toString(),turn.id().toString()).get("status")).isEqualTo("RUNNING");
+        assertThat(store.status(turn.conversationId().toString(),turn.id().toString()).status()).isEqualTo("RUNNING");
     }
     @Test void archiveAndForeignOwnerCannotCompleteOrRead(){
         var turn=store.begin(null,"request-3","a".repeat(64));
@@ -67,10 +67,24 @@ class ConversationStoreIntegrationTest {
         var turn=store.begin(null,"old","a".repeat(64));
         jdbc.update("UPDATE ai.chat_turn SET lease_until=now()-interval '1 second' WHERE id=?",turn.id());
         assertThatThrownBy(()->store.complete(turn,turn.execution(),ChatResponseVO.textOnly(turn.key(),"late"))).isInstanceOf(com.zzp.aiagent.exception.BusinessException.class);
-        assertThat(store.status(turn.conversationId().toString(),turn.id().toString()).get("status")).isEqualTo("INTERRUPTED");
-        assertThat(store.begin(turn.conversationId().toString(),"old","a".repeat(64)).id()).isEqualTo(turn.id());
+        assertThat(store.status(turn.conversationId().toString(),turn.id().toString()).status()).isEqualTo("INTERRUPTED");
+        assertThatThrownBy(()->store.begin(turn.conversationId().toString(),"old","a".repeat(64)))
+                .isInstanceOf(com.zzp.aiagent.exception.BusinessException.class)
+                .hasMessageContaining("新的幂等键");
         store.stop(turn,"FAILED");
         assertThat(store.begin(turn.conversationId().toString(),"new","b".repeat(64)).id()).isNotEqualTo(turn.id());
+    }
+    @Test void cancelledOrFailedTurnCannotBeReactivatedWithSameKey(){
+        var cancelled=store.begin(null,"cancel-once","c".repeat(64));
+        assertThat(store.cancel(cancelled.conversationId().toString(),cancelled.id().toString()).status()).isEqualTo("CANCELLED");
+        assertThatThrownBy(()->store.begin(cancelled.conversationId().toString(),"cancel-once","c".repeat(64)))
+                .isInstanceOf(com.zzp.aiagent.exception.BusinessException.class);
+        var failed=store.begin(cancelled.conversationId().toString(),"fail-once","f".repeat(64));
+        store.stop(failed,"FAILED");
+        assertThatThrownBy(()->store.begin(cancelled.conversationId().toString(),"fail-once","f".repeat(64)))
+                .isInstanceOf(com.zzp.aiagent.exception.BusinessException.class);
+        assertThat(store.list(cancelled.conversationId().toString(),0,10)).extracting(ConversationStore.TurnView::requestKey)
+                .containsExactly("fail-once","cancel-once");
     }
     @Test void concurrentTurnsInSameConversationAdmitExactlyOne() throws Exception {
         UUID id=store.create();var start=new CountDownLatch(1);

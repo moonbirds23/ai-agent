@@ -3,6 +3,9 @@
 # ============================================================
 
 app:
+  usage:
+    enabled: true
+    allowlist-only: false
   observability:
     agent:
       enabled: ${AGENT_OBSERVABILITY_ENABLED:true}

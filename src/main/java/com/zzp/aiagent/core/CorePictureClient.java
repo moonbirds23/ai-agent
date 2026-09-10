@@ -32,6 +32,20 @@ public class CorePictureClient {
         return result;
     }
     public GalleryPicture get(Long id){return authorize(List.of(id)).stream().findFirst().orElseThrow(()->new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));}
+    public void requireSafeText(String content,String subjectRef,String key){
+        JsonNode data;
+        try{
+            byte[] body=json.writeValueAsBytes(Map.of("scene","AI_PROMPT","subjectRef",subjectRef,
+                    "content",content==null?"":content));
+            data=response(send("/internal/v1/moderation/text","POST",body,"application/json",key),1024*1024);
+        }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+        switch(data.path("decision").asText("ERROR")){
+            case "PASS" -> { return; }
+            case "REVIEW" -> throw new BusinessException(ErrorCode.CONTENT_REVIEW_REQUIRED);
+            case "BLOCK" -> throw new BusinessException(ErrorCode.CONTENT_BLOCKED);
+            default -> throw new BusinessException(ErrorCode.SAFETY_SERVICE_UNAVAILABLE);
+        }
+    }
     public void reportProfileStatus(Long pictureId,Long sourceVersion,String profileStatus,String vectorStatus){
         request("/internal/v1/pictures/"+pictureId+"/profile-status","POST",Map.of(
                 "sourceVersion",sourceVersion,"profileStatus",profileStatus,"vectorStatus",vectorStatus));
@@ -46,12 +60,19 @@ public class CorePictureClient {
         }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
     }
     public GalleryPicture upload(byte[] bytes,String mime,String name,boolean generated,String key){
+        return upload(bytes,mime,name,generated,key,Map.of());
+    }
+    public GalleryPicture upload(byte[] bytes,String mime,String name,boolean generated,String key,Map<String,String> provenance){
         String extension=switch(mime){case "image/png"->"png";case "image/jpeg"->"jpg";case "image/webp"->"webp";case "image/gif"->"gif";default->throw new BusinessException(ErrorCode.IMAGE_FORMAT_INVALID);};
         ThrowUtils.throwIf(bytes.length>20*1024*1024 || bytes.length==0,ErrorCode.IMAGE_TOO_LARGE);
         String boundary="picture-"+UUID.randomUUID();
         try {
             var payload=new java.io.ByteArrayOutputStream();
-            payload.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n"+name+"\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"picture."+extension+"\"\r\nContent-Type: "+mime+"\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            multipartField(payload,boundary,"name",name);
+            if(generated && provenance!=null) for(var field:provenance.entrySet()) {
+                if(field.getValue()!=null && !field.getValue().isBlank()) multipartField(payload,boundary,field.getKey(),field.getValue());
+            }
+            payload.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"picture."+extension+"\"\r\nContent-Type: "+mime+"\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             payload.write(bytes);payload.write(("\r\n--"+boundary+"--\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             byte[] body=payload.toByteArray();String contentType="multipart/form-data; boundary="+boundary;
             if(!generated){var data=response(send("/api/v1/pictures","POST",body,contentType,key),1024*1024);return get(data.path("id").asLong());}
@@ -66,6 +87,25 @@ public class CorePictureClient {
             }
             throw last;
         }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+    }
+    public GalleryPicture uploadImported(byte[] bytes,String mime,String name,String provider,String assetId,String key){
+        String extension=switch(mime){case "image/png"->"png";case "image/jpeg"->"jpg";case "image/webp"->"webp";case "image/gif"->"gif";default->throw new BusinessException(ErrorCode.IMAGE_FORMAT_INVALID);};
+        ThrowUtils.throwIf(bytes.length>10*1024*1024 || bytes.length==0,ErrorCode.IMAGE_TOO_LARGE);
+        ThrowUtils.throwIf(name==null || name.contains("\r") || name.contains("\n") || provider==null || provider.contains("\r") || provider.contains("\n") || assetId==null || assetId.contains("\r") || assetId.contains("\n"),ErrorCode.PARAMS_ERROR);
+        String boundary="picture-"+UUID.randomUUID();
+        try{
+            var payload=new java.io.ByteArrayOutputStream();
+            multipartField(payload,boundary,"provider",provider);
+            multipartField(payload,boundary,"assetId",assetId);
+            multipartField(payload,boundary,"name",name);
+            payload.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"picture."+extension+"\"\r\nContent-Type: "+mime+"\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            payload.write(bytes);payload.write(("\r\n--"+boundary+"--\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var data=response(send("/internal/v1/pictures/imported","POST",payload.toByteArray(),"multipart/form-data; boundary="+boundary,key),1024*1024);
+            return get(data.asLong());
+        }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+    }
+    private static void multipartField(java.io.ByteArrayOutputStream output,String boundary,String name,String value) throws java.io.IOException{
+        output.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\""+name+"\"\r\n\r\n"+(value==null?"":value)+"\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
     private Long generatedResult(String key){
         try{

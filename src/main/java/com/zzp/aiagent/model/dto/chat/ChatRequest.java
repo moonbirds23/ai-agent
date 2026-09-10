@@ -23,7 +23,7 @@ public record ChatRequest(
         @Schema(description = "图片URL（与imageBase64互斥）")
         String imageUrl,
 
-        @Schema(description = "显式模式: chat=文本交流, image_analysis=图片分析, image_generation=图片生成", example = "chat")
+        @Schema(description = "显式模式: chat=文本交流, web_image_search=图片搜索, image_analysis=图片分析, image_generation=图片生成", example = "chat")
         String mode,
 
         @Schema(description = "明确参考图ID列表，最多 3 张")
@@ -40,21 +40,43 @@ public record ChatRequest(
         String styleTemplateCode,
 
         @Schema(description = "生成的图片是否保存到图库", example = "false")
-        Boolean saveGeneratedToGallery
+        Boolean saveGeneratedToGallery,
+
+        @Schema(description = "参考图绑定，与 referencePictureIds 一一对应；不传则第一张默认 SUBJECT，其余默认 STYLE")
+        List<ReferenceBinding> referenceBindings,
+
+        @Schema(description = "生成方式: AUTO/TEXT_TO_IMAGE/REFERENCE_IMAGE，默认 AUTO", example = "AUTO")
+        String generationMethod
 ) {
     public static final String MODE_CHAT = "chat";
     public static final String MODE_IMAGE_ANALYSIS = "image_analysis";
     public static final String MODE_IMAGE_GENERATION = "image_generation";
+    public static final String MODE_WEB_IMAGE_SEARCH = "web_image_search";
     /** Default mode — model decides what to do via Tool Calling. */
     public static final String MODE_AUTO = "auto";
 
+    /** 生成方式：由服务端推断；有显式参考图选参考生图，否则选文生图。 */
+    public static final String GENERATION_METHOD_AUTO = "AUTO";
+    /** 生成方式：强制文生图。 */
+    public static final String GENERATION_METHOD_TEXT_TO_IMAGE = "TEXT_TO_IMAGE";
+    /** 生成方式：强制参考生图。 */
+    public static final String GENERATION_METHOD_REFERENCE_IMAGE = "REFERENCE_IMAGE";
+
     // Backward-compatible 5-arg constructor (old code without mode / RAG fields)
     public ChatRequest(String message, String chatId, Boolean generationMode, String imageBase64, String imageUrl) {
-        this(message, chatId, generationMode, imageBase64, imageUrl, null, null, null, null, null, null);
+        this(message, chatId, generationMode, imageBase64, imageUrl, null, null, null, null, null, null, null, null);
     }
 
     // Backward-compatible 6-arg constructor (old code with mode but without RAG fields)
     public ChatRequest(String message, String chatId, Boolean generationMode, String imageBase64, String imageUrl, String mode) {
-        this(message, chatId, generationMode, imageBase64, imageUrl, mode, null, null, null, null, null);
+        this(message, chatId, generationMode, imageBase64, imageUrl, mode, null, null, null, null, null, null, null);
+    }
+
+    // Backward-compatible 11-arg constructor (Stage G4 之前的完整参数表，不含 referenceBindings/generationMethod)
+    public ChatRequest(String message, String chatId, Boolean generationMode, String imageBase64, String imageUrl,
+                       String mode, List<Long> referencePictureIds, Boolean useGalleryRag, String referenceMode,
+                       String styleTemplateCode, Boolean saveGeneratedToGallery) {
+        this(message, chatId, generationMode, imageBase64, imageUrl, mode, referencePictureIds, useGalleryRag,
+                referenceMode, styleTemplateCode, saveGeneratedToGallery, null, null);
     }
 }

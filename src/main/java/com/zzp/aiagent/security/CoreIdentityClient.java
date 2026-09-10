@@ -39,7 +39,8 @@ public class CoreIdentityClient {
             if(body.path("code").asInt(-1)!=0) throw new LoginFailure(503);
             long userId=body.path("data").path("id").asLong(-1);
             if(userId<=0 || !String.valueOf(userId).equals(loginId.toString())) throw new LoginFailure(401);
-            return new VerifiedIdentity(userId,token,() -> verify(token),refreshInterval);
+            String role=body.path("data").path("role").asText("USER");
+            return new VerifiedIdentity(userId,token,role,() -> verify(token),refreshInterval);
         } catch(LoginFailure failure) { throw failure; }
         catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new LoginFailure(503); }
         catch(Exception failure) { throw new LoginFailure(503); }

@@ -18,6 +18,11 @@ import java.nio.file.AccessDeniedException;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.zzp.aiagent.usage.UsageLimitException.class)
+    public BaseResponse<?> handleUsageLimit(com.zzp.aiagent.usage.UsageLimitException e) {
+        return new BaseResponse<>(e.getCode(), e.details(), e.getMessage());
+    }
+
     @ExceptionHandler(com.zzp.aiagent.security.LoginFailure.class)
     public BaseResponse<?> handleLogin(com.zzp.aiagent.security.LoginFailure failure,
             jakarta.servlet.http.HttpServletResponse response) {

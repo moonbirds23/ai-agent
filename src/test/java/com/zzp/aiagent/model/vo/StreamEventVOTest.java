@@ -145,7 +145,7 @@ class StreamEventVOTest {
     void imageGenerated_shouldSetTypeAndData() {
         ImageGeneratedEventVO data = new ImageGeneratedEventVO(
                 "https://example.com/generated", null, "a cyberpunk cat", "revised", "赛博朋克", "1024x1024",
-                Map.of("provider", "test"));
+                Map.of("provider", "test"), null, null);
 
         StreamEventVO event = StreamEventVO.imageGenerated("chat-1", data);
 
@@ -170,7 +170,7 @@ class StreamEventVOTest {
         assertThat(candidatesJson).contains("\"score\":0.8");
 
         ImageGeneratedEventVO generated = new ImageGeneratedEventVO(
-                "https://example.com/generated", null, "prompt", "revised", "写实", "1024x1024", Map.of("provider", "test"));
+                "https://example.com/generated", null, "prompt", "revised", "写实", "1024x1024", Map.of("provider", "test"), null, null);
         String generatedJson = mapper.writeValueAsString(StreamEventVO.imageGenerated("chat-2", generated));
 
         assertThat(generatedJson).contains("\"type\":\"image_generated\"");

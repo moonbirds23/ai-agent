@@ -34,9 +34,13 @@ public class AiChatHistoryRepository implements ChatHistoryRepository {
     }
     @Override public List<ChatMessageRecord> findByConversation(String key,int limit){
         requireActive(key);long owner=UserExecutionContext.requireUserId();
-        return jdbc.query("SELECT * FROM (SELECT m.*,t.sequence FROM ai.chat_message m JOIN ai.chat_turn t ON t.id=m.turn_id WHERE m.conversation_id=? AND m.user_id=? AND t.status='SUCCEEDED' ORDER BY t.sequence DESC,m.ordinal DESC LIMIT ?) h ORDER BY sequence,ordinal",
+        return jdbc.query("SELECT * FROM (SELECT m.*,t.sequence,t.result AS turn_result FROM ai.chat_message m JOIN ai.chat_turn t ON t.id=m.turn_id WHERE m.conversation_id=? AND m.user_id=? AND t.status='SUCCEEDED' ORDER BY t.sequence DESC,m.ordinal DESC LIMIT ?) h ORDER BY sequence,ordinal",
                 (rs,n)->new ChatMessageRecord(rs.getLong("id"),key,rs.getString("role"),rs.getString("content"),
-                        decode(rs.getString("image_refs"),new TypeReference<List<ImageRef>>(){}),decode(rs.getString("metadata"),new TypeReference<Map<String,Object>>(){}),rs.getTimestamp("created_at").toLocalDateTime()),id(key),owner,Math.max(0,Math.min(limit,1000)));
+                        decode(rs.getString("image_refs"),new TypeReference<List<ImageRef>>(){}),
+                        decode(rs.getString("metadata"),new TypeReference<Map<String,Object>>(){}),
+                        rs.getTimestamp("created_at").toLocalDateTime(),rs.getString("turn_id"),
+                        decode(rs.getString("turn_result"),new TypeReference<Map<String,Object>>(){})),
+                id(key),owner,Math.max(0,Math.min(limit,1000)));
     }
     @Override @Transactional public int deleteByConversation(String key){
         UUID id=id(key);long owner=UserExecutionContext.requireUserId();

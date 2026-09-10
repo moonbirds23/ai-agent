@@ -89,7 +89,8 @@ public class ZhipuVisionAnalysisService implements VisionAnalysisService {
                                 Map.of("type", "image_url", "image_url", Map.of("url", image))
                         )
                 )),
-                "temperature", 0.2
+                "temperature", 0.2,
+                "max_tokens", 1024
         );
 
         log.info("[ZhipuVision] 开始分析图片 model={} messageLen={}",

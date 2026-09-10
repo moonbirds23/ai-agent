@@ -10,6 +10,7 @@ public final class TurnExecutionContext {
     private final UUID id;
     private final String conversationKey;
     private final List<ChatMessageRecord> messages=new ArrayList<>();
+    private final Map<String,Object> attributes=new java.util.concurrent.ConcurrentHashMap<>();
     public TurnExecutionContext(UUID id,String conversationKey){this.id=id;this.conversationKey=conversationKey;}
     public UUID id(){return id;}
     public String conversationKey(){return conversationKey;}
@@ -18,6 +19,8 @@ public final class TurnExecutionContext {
         messages.addAll(records);
     }
     public synchronized List<ChatMessageRecord> messages(){return List.copyOf(messages);}
+    public void put(String key,Object value){if(value==null)attributes.remove(key);else attributes.put(key,value);}
+    public Object get(String key){return attributes.get(key);}
     public static TurnExecutionContext get(){return CURRENT.get();}
     public static void set(TurnExecutionContext context){if(context==null)CURRENT.remove();else CURRENT.set(context);}
     public static void clear(){CURRENT.remove();}

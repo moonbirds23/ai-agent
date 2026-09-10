@@ -144,6 +144,9 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     public PictureAiProfile getByPictureId(Long pictureId) {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
+        // 资源授权门禁：core.get 经 /internal/v1/pictures/batch-authorize(REFERENCE) 校验，
+        // 无权访问时抛 RESOURCE_NOT_FOUND(40400)，与 analyze 授权路径一致。
+        core.get(pictureId);
         return repository.findByPictureId(pictureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     }
@@ -159,6 +162,9 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     public void index(Long pictureId) {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
+        // 资源授权门禁：core.get 经 /internal/v1/pictures/batch-authorize(REFERENCE) 校验，
+        // 无权访问时抛 RESOURCE_NOT_FOUND(40400)，封住 reindex 重建向量的越权入口。
+        core.get(pictureId);
 
         PictureAiProfile profile = repository.findByPictureId(pictureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));

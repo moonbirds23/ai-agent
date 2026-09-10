@@ -23,7 +23,6 @@ import java.util.UUID;
 @Profile("!test")
 @RestController
 @RequestMapping("/api/v1/ai/chat")
-@RequiredArgsConstructor
 @Tag(name = "AI对话", description = "云图库AI图片生成对话接口")
 public class ChatController {
 
@@ -31,6 +30,32 @@ public class ChatController {
     private final com.zzp.aiagent.repository.GalleryPictureRepository pictures;
     private final com.zzp.aiagent.conversation.ConversationStore conversations;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
+    private final com.zzp.aiagent.usage.UsageTurnTransaction usageTurns;
+    private final com.zzp.aiagent.usage.UsageReservationService usageReservations;
+    private final com.zzp.aiagent.usage.admission.UsageAdmissionService usageAdmission;
+    private final com.zzp.aiagent.usage.UsageProperties usageProperties;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.zzp.aiagent.core.CoreContentSafetyClient contentSafety;
+
+    /** Compatibility constructor retained for isolated controller tests. */
+    public ChatController(ChatService chatService, com.zzp.aiagent.repository.GalleryPictureRepository pictures,
+                          com.zzp.aiagent.conversation.ConversationStore conversations,
+                          com.fasterxml.jackson.databind.ObjectMapper json) {
+        this(chatService, pictures, conversations, json, null, null, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ChatController(ChatService chatService, com.zzp.aiagent.repository.GalleryPictureRepository pictures,
+                          com.zzp.aiagent.conversation.ConversationStore conversations,
+                          com.fasterxml.jackson.databind.ObjectMapper json,
+                          com.zzp.aiagent.usage.UsageTurnTransaction usageTurns,
+                          com.zzp.aiagent.usage.UsageReservationService usageReservations,
+                          com.zzp.aiagent.usage.admission.UsageAdmissionService usageAdmission,
+                          com.zzp.aiagent.usage.UsageProperties usageProperties) {
+        this.chatService=chatService;this.pictures=pictures;this.conversations=conversations;this.json=json;
+        this.usageTurns=usageTurns;this.usageReservations=usageReservations;this.usageAdmission=usageAdmission;
+        this.usageProperties=usageProperties;
+    }
 
     @PostMapping
     @Operation(summary = "非流式对话", description = "发送消息并等待完整结构化回复")
@@ -39,21 +64,34 @@ public class ChatController {
         var identity = com.zzp.aiagent.security.VerifiedIdentity.current();
         try(var scope=com.zzp.aiagent.security.UserExecutionContext.open(identity)) {
             validateReferences(request,identity);
-            var turn=conversations.begin(request.chatId(),requestKey==null?UUID.randomUUID().toString():requestKey,hash(request));
-            if(turn.result()!=null)return ResultUtils.success(turn.result());
+            String acceptedKey=requestKey==null?UUID.randomUUID().toString():requestKey;
+            String requestHash=hash(request);
+            var replay=conversations.replay(request.chatId(),acceptedKey,requestHash);
+            if(replay.isPresent())return ResultUtils.success(replay.get().result());
+            requireSafeText(request,acceptedKey);
+            var accepted=beginUsage(request,acceptedKey,requestHash,identity.userId());
+            var turn=accepted.turn();
+            if(turn.result()!=null){release(accepted.lease());return ResultUtils.success(turn.result());}
             var execution=turn.execution();
+            execution.put("usage.hasReferences",request.referencePictureIds()!=null && !request.referencePictureIds().isEmpty());
+            var providerAccepted=new java.util.concurrent.atomic.AtomicBoolean(false);
+            var providerSucceeded=new java.util.concurrent.atomic.AtomicBoolean(false);
+            var usageSettled=new java.util.concurrent.atomic.AtomicBoolean(false);
             try {
                 var result=reactor.core.publisher.Mono.fromCallable(()->{
                     try(var user=com.zzp.aiagent.security.UserExecutionContext.open(identity);
                         var current=com.zzp.aiagent.conversation.TurnExecutionContext.open(execution)) {
                         com.zzp.aiagent.security.UserExecutionContext.requireFreshUserId();
+                        if(accepted.reservation()!=null){usageReservations.markAccepted(accepted.reservation());providerAccepted.set(true);}
                         var value=externalResponse(chatService.chat(withChatId(request,turn.key()),turn.key()),turn);
+                        if(accepted.reservation()!=null){usageReservations.markSucceeded(accepted.reservation());providerSucceeded.set(true);usageReservations.settle(accepted.reservation(),null,null,null,true);usageSettled.set(true);}
                         conversations.complete(turn,execution,value);
                         return value;
                     }
                 }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()).timeout(java.time.Duration.ofSeconds(120)).block();
                 return ResultUtils.success(result);
-            } catch(RuntimeException failed){conversations.stop(turn,"FAILED");throw failed;}
+            } catch(RuntimeException failed){handleUsageFailure(accepted.reservation(),failed,providerAccepted.get(),providerSucceeded.get(),usageSettled.get());conversations.stop(turn,"FAILED");throw failed;}
+            finally { release(accepted.lease()); }
         }
     }
     public BaseResponse<ChatResponseVO> chat(ChatRequest request){return chat(request,null);}
@@ -66,39 +104,69 @@ public class ChatController {
         var identity = com.zzp.aiagent.security.VerifiedIdentity.current();
         validateReferences(request,identity);
         String acceptedKey=requestKey==null?UUID.randomUUID().toString():requestKey;
-        return Flux.usingWhen(
-                reactor.core.publisher.Mono.fromCallable(()->conversations.begin(request.chatId(),acceptedKey,hash(request)))
-                        .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()),
-                turn -> {
-                    if(turn.result()!=null)return Flux.just(event("completed",null,turn.result(),turn));
-                    var execution=turn.execution();
-                    return Flux.concat(Flux.just(event("started",null,null,turn)),
-                        Flux.defer(()->{
-                            com.zzp.aiagent.security.UserExecutionContext.requireFreshUserId();
-                            return chatService.chatStream(withChatId(request,turn.key()),turn.key());
-                        })
-                            .publishOn(reactor.core.scheduler.Schedulers.boundedElastic(),1)
-                            .map(value -> {
-                                com.zzp.aiagent.security.UserExecutionContext.requireUserId();
-                                Object data=value.data();
-                                if(data instanceof ChatResponseVO response) data=externalResponse(response,turn);
-                                if("done".equals(value.type()))conversations.complete(turn,execution,(ChatResponseVO)data);
-                                if("error".equals(value.type()))conversations.stop(turn,"FAILED");
-                                String type=switch(value.type()){case "chatId"->"started";case "token"->"message";case "done"->"completed";default->value.type();};
-                                return event(type,value.content(),data,turn);
-                            }).filter(value->!"started".equals(value.type())))
-                        .takeUntilOther(reactor.core.publisher.Mono.delay(java.time.Duration.ofSeconds(120))
-                                .flatMap(ignored->reactor.core.publisher.Mono.error(new java.util.concurrent.TimeoutException())))
-                        .onErrorResume(error -> {
-                            conversations.stop(turn,"FAILED");
-                            return Flux.just(event("error","本轮未完成，请查询状态",null,turn));
-                        })
-                        .contextWrite(context->context.put(com.zzp.aiagent.conversation.TurnExecutionContext.KEY,execution));
-                },
-                turn->reactor.core.publisher.Mono.fromRunnable(()->conversations.stop(turn,"INTERRUPTED")).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()),
-                (turn,error)->reactor.core.publisher.Mono.fromRunnable(()->conversations.stop(turn,"FAILED")).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()),
-                turn->reactor.core.publisher.Mono.fromRunnable(()->conversations.stop(turn,"CANCELLED")).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()))
-                .contextWrite(context->context.put(com.zzp.aiagent.security.UserExecutionContext.KEY,identity));
+        return Flux.defer(() -> {
+            Accepted accepted;
+            try(var scope=com.zzp.aiagent.security.UserExecutionContext.open(identity)) {
+                String requestHash=hash(request);
+                var replay=conversations.replay(request.chatId(),acceptedKey,requestHash);
+                if(replay.isPresent())return Flux.just(event("started",null,null,replay.get()),event("completed",null,replay.get().result(),replay.get()));
+                try {
+                    requireSafeText(request,acceptedKey);
+                    accepted=beginUsage(request,acceptedKey,requestHash,identity.userId());
+                } catch(com.zzp.aiagent.exception.BusinessException rejected) {
+                    Object details=rejected instanceof com.zzp.aiagent.usage.UsageLimitException limited?limited.details():null;
+                    return Flux.just(preflightEvent("started",null,null,request),preflightEvent("error",rejected.getMessage(),details,request));
+                }
+            }
+            var turn=accepted.turn();var execution=turn.execution();
+            if(turn.result()!=null){
+                release(accepted.lease());
+                return Flux.just(event("started",null,null,turn),event("completed",null,turn.result(),turn));
+            }
+            execution.put("usage.hasReferences",request.referencePictureIds()!=null && !request.referencePictureIds().isEmpty());
+            var providerAccepted=new java.util.concurrent.atomic.AtomicBoolean(false);
+            var providerSucceeded=new java.util.concurrent.atomic.AtomicBoolean(false);
+            var usageSettled=new java.util.concurrent.atomic.AtomicBoolean(false);
+            // Retain a bounded but realistic token window because the detached provider may emit
+            // synchronously before the HTTP observer is attached.
+            reactor.core.publisher.Sinks.Many<StreamEventVO> output=reactor.core.publisher.Sinks.many().replay().limit(4096);
+            output.tryEmitNext(event("started",null,null,turn));
+            Flux.defer(()->{
+                        com.zzp.aiagent.security.UserExecutionContext.requireFreshUserId();
+                        if(accepted.reservation()!=null){usageReservations.markAccepted(accepted.reservation());providerAccepted.set(true);}
+                        return chatService.chatStream(withChatId(request,turn.key()),turn.key());
+                    })
+                    .publishOn(reactor.core.scheduler.Schedulers.boundedElastic(),1)
+                    .takeUntilOther(reactor.core.publisher.Mono.delay(java.time.Duration.ofSeconds(120))
+                            .flatMap(ignored->reactor.core.publisher.Mono.error(new java.util.concurrent.TimeoutException())))
+                    .doOnNext(value->{
+                        try(var user=com.zzp.aiagent.security.UserExecutionContext.open(identity);
+                            var current=com.zzp.aiagent.conversation.TurnExecutionContext.open(execution)) {
+                            com.zzp.aiagent.security.UserExecutionContext.requireUserId();
+                            Object data=value.data();
+                            if(data instanceof ChatResponseVO response)data=externalResponse(response,turn);
+                            if("done".equals(value.type())){
+                                if(accepted.reservation()!=null){usageReservations.markSucceeded(accepted.reservation());providerSucceeded.set(true);usageReservations.settle(accepted.reservation(),null,null,null,true);usageSettled.set(true);}
+                                conversations.complete(turn,execution,(ChatResponseVO)data);
+                            }
+                            String type=switch(value.type()){case "chatId"->"started";case "token"->"message";case "done"->"completed";default->value.type();};
+                            if(!"started".equals(type))output.tryEmitNext(event(type,value.content(),data,turn));
+                        }
+                    })
+                    .doOnError(error->{
+                        try(var user=com.zzp.aiagent.security.UserExecutionContext.open(identity)){
+                            handleUsageFailure(accepted.reservation(),error,providerAccepted.get(),providerSucceeded.get(),usageSettled.get());conversations.stop(turn,"FAILED");
+                            String message=error instanceof com.zzp.aiagent.exception.BusinessException business?business.getMessage():"本轮未完成，请查询状态";
+                            output.tryEmitNext(event("error",message,null,turn));
+                        }
+                    })
+                    .doFinally(signal->{release(accepted.lease());output.tryEmitComplete();})
+                    .contextWrite(context->context.put(com.zzp.aiagent.security.UserExecutionContext.KEY,identity)
+                            .put(com.zzp.aiagent.conversation.TurnExecutionContext.KEY,execution))
+                    .subscribe(ignored->{},ignored->{});
+            // Cancelling this observer does not cancel the accepted provider execution above.
+            return output.asFlux();
+        });
     }
     public Flux<StreamEventVO> chatStream(ChatRequest request){return chatStream(request,null);}
 
@@ -106,6 +174,54 @@ public class ChatController {
         String id=turn.conversationId().toString();
         return new StreamEventVO(type,id,content,data,id,turn.id().toString(),java.time.Instant.now().toString());
     }
+    private StreamEventVO preflightEvent(String type,String content,Object data,ChatRequest request){
+        return new StreamEventVO(type,request.chatId(),content,data,request.chatId(),null,java.time.Instant.now().toString());
+    }
+    private void requireSafeText(ChatRequest request,String requestKey){
+        String text=request.message()==null?"":request.message();
+        if(java.util.List.of("暴力","色情","政治敏感").stream().anyMatch(text::contains))
+            throw new com.zzp.aiagent.exception.BusinessException(com.zzp.aiagent.exception.ErrorCode.CONTENT_BLOCKED);
+        if(contentSafety!=null) contentSafety.requireSafeText(request.message(),"request:"+requestKey,"ai-text:"+requestKey);
+    }
+
+    private record Accepted(com.zzp.aiagent.conversation.ConversationStore.Turn turn,
+                            com.zzp.aiagent.usage.UsageReservation reservation,
+                            com.zzp.aiagent.usage.admission.AdmissionLease lease) {}
+    private Accepted beginUsage(ChatRequest request,String key,String requestHash,long userId){
+        if(usageTurns==null)return new Accepted(conversations.begin(request.chatId(),key,requestHash),null,null);
+        var action=com.zzp.aiagent.usage.UsageAction.from(request);var policy=usageProperties.policy(action);
+        var lease=usageAdmission.acquire(new com.zzp.aiagent.usage.admission.AdmissionRequest(userId,action,
+                policy.getProvider(),policy.getModel(),key,true));
+        if(!lease.allowed()){
+            var code=lease.decision()==com.zzp.aiagent.usage.admission.AdmissionDecision.DEPENDENCY_UNAVAILABLE
+                    ?com.zzp.aiagent.exception.ErrorCode.DEPENDENCY_UNAVAILABLE
+                    :lease.decision()==com.zzp.aiagent.usage.admission.AdmissionDecision.DISABLED
+                    ?com.zzp.aiagent.exception.ErrorCode.QUOTA_EXCEEDED:com.zzp.aiagent.exception.ErrorCode.CONCURRENCY_LIMITED;
+            java.time.Instant retry=lease.retryAtMillis()>0?java.time.Instant.ofEpochMilli(lease.retryAtMillis()):null;
+            throw new com.zzp.aiagent.usage.UsageLimitException(code,lease.decision().name(),retry!=null,retry,false,
+                    "AI 请求暂未获准，请按提示稍后重试");
+        }
+        try {var value=usageTurns.begin(request.chatId(),key,requestHash,action);return new Accepted(value.turn(),value.reservation(),lease);}
+        catch(RuntimeException failure){usageAdmission.release(lease);throw failure;}
+    }
+    private void handleUsageFailure(com.zzp.aiagent.usage.UsageReservation reservation,Throwable error,boolean providerAccepted,
+                                    boolean providerSucceeded,boolean usageSettled){
+        if(reservation==null)return;
+        if(usageSettled || providerSucceeded)return;
+        if(!providerAccepted){usageReservations.markFailed(reservation);usageReservations.release(reservation,"PROVIDER_NOT_SENT");return;}
+        if(error instanceof java.util.concurrent.TimeoutException || error.getCause() instanceof java.util.concurrent.TimeoutException){
+            usageReservations.markUnknown(reservation,"PROVIDER_RESULT_UNKNOWN");return;
+        }
+        if(error instanceof com.zzp.aiagent.exception.BusinessException business && java.util.Set.of(
+                com.zzp.aiagent.exception.ErrorCode.IMAGE_PROVIDER_REJECTED.getCode(),
+                com.zzp.aiagent.exception.ErrorCode.IMAGE_PROVIDER_AUTH_FAILED.getCode(),
+                com.zzp.aiagent.exception.ErrorCode.IMAGE_PROVIDER_RATE_LIMITED.getCode(),
+                com.zzp.aiagent.exception.ErrorCode.IMAGE_PROVIDER_FAILED.getCode()).contains(business.getCode())){
+            usageReservations.markFailed(reservation);usageReservations.release(reservation,"PROVIDER_REJECTED_UNBILLED");return;
+        }
+        usageReservations.markUnknown(reservation,"PROVIDER_OUTCOME_UNPROVEN");
+    }
+    private void release(com.zzp.aiagent.usage.admission.AdmissionLease lease){if(usageAdmission!=null)usageAdmission.release(lease);}
     private String hash(ChatRequest request){
         try {
             // Conversation ownership is checked separately; null-id retries resolve through the accepted key.
@@ -127,9 +243,10 @@ public class ChatController {
     }
     private static ChatRequest withChatId(ChatRequest r,String key) {
         return new ChatRequest(r.message(),key,r.generationMode(),r.imageBase64(),r.imageUrl(),r.mode(),
-                r.referencePictureIds(),r.useGalleryRag(),r.referenceMode(),r.styleTemplateCode(),r.saveGeneratedToGallery());
+                r.referencePictureIds(),r.useGalleryRag(),r.referenceMode(),r.styleTemplateCode(),r.saveGeneratedToGallery(),
+                r.referenceBindings(),r.generationMethod());
     }
     private static ChatResponseVO externalResponse(ChatResponseVO r,com.zzp.aiagent.conversation.ConversationStore.Turn turn) {
-        return new ChatResponseVO(turn.conversationId().toString(),r.type(),r.message(),r.imageUrl(),r.imageBase64(),turn.id().toString());
+        return new ChatResponseVO(turn.conversationId().toString(),r.type(),r.message(),r.imageUrl(),r.imageBase64(),turn.id().toString(),r.pictureId(),r.savedToGallery());
     }
 }

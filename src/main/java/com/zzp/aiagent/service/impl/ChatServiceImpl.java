@@ -38,6 +38,7 @@ import com.zzp.aiagent.service.ChatMediaService;
 import com.zzp.aiagent.service.ChatService;
 import com.zzp.aiagent.service.ConversationLimitService;
 import com.zzp.aiagent.service.GalleryService;
+import com.zzp.aiagent.service.ImageCreationService;
 import com.zzp.aiagent.service.PictureAiProfileService;
 import com.zzp.aiagent.service.RagService;
 import com.zzp.aiagent.tool.CurrentImageContext;
@@ -104,7 +105,10 @@ public class ChatServiceImpl implements ChatService {
     private final RagService ragService;
     private final PromptReferenceAssembler promptReferenceAssembler;
     private final AgentTelemetry telemetry;
+    /** G4.4 显式参考生图编排；为 null 时参考生图路由不生效（既有链路不受影响）。 */
+    private final ImageCreationService imageCreationService;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ChatServiceImpl(GalleryService galleryService,
                            PictureAiProfileService pictureAiProfileService,
                            ChatMediaService chatMediaService,
@@ -120,7 +124,8 @@ public class ChatServiceImpl implements ChatService {
                            PromptBudgetManager promptBudgetManager,
                            RagService ragService,
                            PromptReferenceAssembler promptReferenceAssembler,
-                           AgentTelemetry telemetry) {
+                           AgentTelemetry telemetry,
+                           ImageCreationService imageCreationService) {
         this.galleryService = galleryService;
         this.pictureAiProfileService = pictureAiProfileService;
         this.chatMediaService = chatMediaService;
@@ -137,6 +142,30 @@ public class ChatServiceImpl implements ChatService {
         this.ragService = ragService;
         this.promptReferenceAssembler = promptReferenceAssembler;
         this.telemetry = telemetry;
+        this.imageCreationService = imageCreationService;
+    }
+
+    /** 兼容既有单测的构造器：不注入参考生图编排，路由整体不生效。 */
+    public ChatServiceImpl(GalleryService galleryService,
+                           PictureAiProfileService pictureAiProfileService,
+                           ChatMediaService chatMediaService,
+                           ConversationLimitService conversationLimitService,
+                           CurrentImageContext currentImageContext,
+                           ToolProgressContext toolProgressContext,
+                           TaskLedger taskLedger,
+                           RecoveryPolicy recoveryPolicy,
+                           WorkflowEngine workflowEngine,
+                           MemoryContextBuilder memoryContextBuilder,
+                           MemoryWriter memoryWriter,
+                           TaskPromptBuilder taskPromptBuilder,
+                           PromptBudgetManager promptBudgetManager,
+                           RagService ragService,
+                           PromptReferenceAssembler promptReferenceAssembler,
+                           AgentTelemetry telemetry) {
+        this(galleryService, pictureAiProfileService, chatMediaService, conversationLimitService,
+                currentImageContext, toolProgressContext, taskLedger, recoveryPolicy, workflowEngine,
+                memoryContextBuilder, memoryWriter, taskPromptBuilder, promptBudgetManager, ragService,
+                promptReferenceAssembler, telemetry, null);
     }
 
     // ── 非流式入口 ──────────────────────────────────────────────────
@@ -160,17 +189,24 @@ public class ChatServiceImpl implements ChatService {
                                         AgentTelemetry.AgentObservation turn) {
         conversationLimitService.checkLimit(chatId);
         GalleryPicture saved = autoSaveToCacheGallery(request);
+        if (referenceImageRouteApplies(request)) {
+            return referenceImageRoute(request, chatId, turnId);
+        }
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        currentImageContext.bind(turnId, extractImageBase64(request));
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request);
+        currentImageContext.bind(turnId, effectiveImageBase64);
 
         try {
             String rawUserText = request.message() != null ? request.message() : "";
             String executionContext = buildExecutionContext(request, plan, chatId);
-            Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
+            // The text model plans tool calls only. Vision analysis receives image bytes from
+            // CurrentImageContext, while generation consumes RAG text; attaching media here
+            // makes the text-only model reject otherwise valid generation requests.
+            Media media = null;
             Map<String, Object> ctx = toolContext(chatId, turnId, request);
-            ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+            ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
             ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
             AgentInput input = AgentInput.of(rawUserText, executionContext,
                     memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
@@ -191,7 +227,7 @@ public class ChatServiceImpl implements ChatService {
             ImageGeneratedEventVO imageData = toolProgressContext.getGeneratedImage(turnId);
             if (verification != null && verification.deliverable() && imageData != null) {
                 return ChatResponseVO.imageGenerated(chatId, imageData.imageUrl(),
-                        imageData.imageBase64(), safeResponse);
+                        imageData.imageBase64(), safeResponse, imageData.pictureId(), imageData.savedToGallery());
             }
             return responseForVerification(chatId, safeResponse, verification);
         } finally {
@@ -244,16 +280,21 @@ public class ChatServiceImpl implements ChatService {
                                                     AtomicBoolean failed) {
         conversationLimitService.checkLimit(chatId);
         GalleryPicture saved = autoSaveToCacheGallery(request);
+        if (referenceImageRouteApplies(request)) {
+            return referenceImageStream(request, chatId, turnId);
+        }
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        currentImageContext.bind(turnId, extractImageBase64(request));
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request);
+        currentImageContext.bind(turnId, effectiveImageBase64);
 
         String rawUserText = request.message() != null ? request.message() : "";
         String executionContext = buildExecutionContext(request, plan, chatId);
-        Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
+        // See the non-streaming path: keep binary image input out of the text planner call.
+        Media media = null;
         Map<String, Object> ctx = toolContext(chatId, turnId, request);
-        ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+        ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
         ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
         AgentInput input = AgentInput.of(rawUserText, executionContext,
                 memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
@@ -655,6 +696,79 @@ public class ChatServiceImpl implements ChatService {
         return sb.toString().trim();
     }
 
+    // ── G4.4 显式参考生图路由（最小接入） ──────────────────────────
+
+    /**
+     * 只有「显式要求参考生图」的请求才走 G4.4 编排：{@code mode=image_generation} 且带显式参考图，
+     * 或显式声明 {@code generationMethod=REFERENCE_IMAGE}。
+     *
+     * <p>以下情况一律返回 {@code false}，请求继续走既有链路（auto/文生图/工具）：
+     * 无参考图、显式要求 {@code TEXT_TO_IMAGE}、feature flag 关闭、未注入编排依赖。
+     * 因此关闭 feature flag 即可完整回滚到 G4 之前的文生图行为。
+     */
+    private boolean referenceImageRouteApplies(ChatRequest request) {
+        if (imageCreationService == null || !imageCreationService.isReferenceImageEnabled()) {
+            return false;
+        }
+        List<Long> referenceIds = request.referencePictureIds();
+        if (referenceIds == null || referenceIds.isEmpty()) {
+            return false;
+        }
+        String method = request.generationMethod() == null
+                ? "" : request.generationMethod().trim().toUpperCase(java.util.Locale.ROOT);
+        if (ChatRequest.GENERATION_METHOD_TEXT_TO_IMAGE.equals(method)) {
+            return false;
+        }
+        return ChatRequest.MODE_IMAGE_GENERATION.equals(request.mode())
+                || ChatRequest.GENERATION_METHOD_REFERENCE_IMAGE.equals(method);
+    }
+
+    /** 非流式参考生图：编排成功即返回 {@code image_generated}，失败按稳定业务码抛出。 */
+    private ChatResponseVO referenceImageRoute(ChatRequest request, String chatId, String turnId) {
+        ImageCreationService.ImageCreationResult result = imageCreationService.create(
+                new ImageCreationService.ImageCreationCommand(
+                        request.message(),
+                        resolveGenerationDimensions(request.message()),
+                        request.referencePictureIds(),
+                        request.referenceBindings(),
+                        request.generationMethod(),
+                        turnId,
+                        referenceGenerationKey(turnId)));
+        String text = "已根据 " + result.referenceCount() + " 张参考图生成图片，并保存到图库。";
+        writeTrustedMemoryObserved(chatId, turnId, request.message(), text,
+                VerificationResult.success(text, Map.of("pictureId", result.pictureId())),
+                request.referencePictureIds());
+        return ChatResponseVO.imageGenerated(chatId, result.imageUrl(), null, text,
+                result.pictureId(), true);
+    }
+
+    /** 流式参考生图：复用既有 SSE 事件类型，由 Controller 统一映射为 started/message/completed。 */
+    private Flux<StreamEventVO> referenceImageStream(ChatRequest request, String chatId, String turnId) {
+        return Flux.defer(() -> {
+            ChatResponseVO response = referenceImageRoute(request, chatId, turnId);
+            ImageGeneratedEventVO generated = new ImageGeneratedEventVO(
+                    response.imageUrl(),
+                    null,
+                    request.message(),
+                    null,
+                    null,
+                    resolveGenerationDimensions(request.message()),
+                    null,
+                    response.pictureId(),
+                    true);
+            return Flux.just(
+                    StreamEventVO.chatId(chatId),
+                    StreamEventVO.imageGenerated(chatId, generated),
+                    StreamEventVO.token(response.message()),
+                    StreamEventVO.done(chatId, response));
+        });
+    }
+
+    /** 与文生图保存同源的 turn 级幂等键：同一 turn 重放不会产生第二张业务记录。 */
+    private static String referenceGenerationKey(String turnId) {
+        return "turn:" + turnId + ":generated";
+    }
+
     // ── 公共工具 ────────────────────────────────────────────────────
 
     private String buildSelectedReferenceContext(List<Long> referenceIds) {
@@ -716,6 +830,26 @@ public class ChatServiceImpl implements ChatService {
             appendReferenceProfile(sb, profileMap.get(picture.id()));
         }
         return sb.toString().trim();
+    }
+
+    /** Turns the first authorized gallery reference into vision input when no local image was uploaded. */
+    private String resolveAnalysisImageBase64(ChatRequest request) {
+        String uploaded = extractImageBase64(request);
+        if (uploaded != null && !uploaded.isBlank()) return uploaded;
+        List<Long> references = request.referencePictureIds();
+        if (references == null || references.isEmpty()) return null;
+        try {
+            GalleryPicture picture = galleryService.listByIds(references).stream()
+                    .filter(item -> item != null && item.id() != null).findFirst().orElse(null);
+            if (picture == null) return null;
+            byte[] bytes = galleryService.downloadPicture(picture.id());
+            if (bytes == null || bytes.length == 0) return null;
+            String format = picture.picFormat() != null ? picture.picFormat() : "png";
+            return "data:image/" + format + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        } catch (RuntimeException error) {
+            log.warn("[SelectedRef] 无法读取参考图用于分析 errorType={}", error.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private void appendReferenceMetadata(StringBuilder sb, GalleryPicture picture) {

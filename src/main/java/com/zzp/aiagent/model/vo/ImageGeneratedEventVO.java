@@ -12,5 +12,7 @@ public record ImageGeneratedEventVO(
         @Schema(description = "模型修订 Prompt") String revisedPrompt,
         @Schema(description = "生图风格") String style,
         @Schema(description = "生图尺寸") String dimensions,
-        @Schema(description = "提供商元数据") Map<String, Object> metadata
+        @Schema(description = "提供商元数据") Map<String, Object> metadata,
+        @Schema(description = "已保存到图库后的图片 ID，未保存为 null") Long pictureId,
+        @Schema(description = "是否已保存到图库") Boolean savedToGallery
 ) {}

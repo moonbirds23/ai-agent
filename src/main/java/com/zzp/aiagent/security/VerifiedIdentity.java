@@ -5,13 +5,17 @@ public final class VerifiedIdentity {
     private final long userId;
     private final String token;
     private final Runnable validation;
+    private final String role;
     private final long refreshNanos;
     private volatile long validUntilNanos;
     public VerifiedIdentity(long userId, String token, Runnable validation) {
-        this(userId,token,validation,java.time.Duration.ZERO);
+        this(userId,token,"USER",validation,java.time.Duration.ZERO);
     }
     public VerifiedIdentity(long userId,String token,Runnable validation,java.time.Duration refreshInterval) {
-        this.userId=userId;this.token=token;this.validation=validation;
+        this(userId,token,"USER",validation,refreshInterval);
+    }
+    public VerifiedIdentity(long userId,String token,String role,Runnable validation,java.time.Duration refreshInterval) {
+        this.userId=userId;this.token=token;this.role=role==null?"USER":role;this.validation=validation;
         this.refreshNanos=Math.max(0,refreshInterval.toNanos());
         this.validUntilNanos=System.nanoTime()+refreshNanos;
     }
@@ -35,6 +39,8 @@ public final class VerifiedIdentity {
     }
     public long userId() { return userId; }
     public String token() { return token; }
+    public String role() { return role; }
+    public boolean isAdmin() { return "ADMIN".equals(role); }
     @Override public String toString() { return "VerifiedIdentity[userId=" + userId + "]"; }
     public static VerifiedIdentity current() {
         var attributes=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();

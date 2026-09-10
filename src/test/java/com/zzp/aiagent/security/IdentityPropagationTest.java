@@ -26,6 +26,12 @@ class IdentityPropagationTest {
                 UUID.randomUUID(),UUID.fromString(call.getArgument(0)),UserExecutionContext.requireUserId(),"RUNNING",null));
         return new ChatController(service,pictures,store,new com.fasterxml.jackson.databind.ObjectMapper());
     }
+    private ChatController controller(ChatService service, com.zzp.aiagent.repository.GalleryPictureRepository pictures,
+                                      com.zzp.aiagent.core.CoreContentSafetyClient safety) {
+        ChatController controller=controller(service,mock(CoreIdentityClient.class),pictures);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"contentSafety",safety);
+        return controller;
+    }
     @BeforeEach void setup() {
         ContextRegistry.getInstance().registerThreadLocalAccessor(UserExecutionContext.KEY,
                 UserExecutionContext::get,UserExecutionContext::set,UserExecutionContext::clear);
@@ -118,5 +124,24 @@ class IdentityPropagationTest {
                 .collectList().block(Duration.ofSeconds(5));
         assertThat(events).hasSize(2001);
         assertThat(validations.get()).isLessThanOrEqualTo(1);
+    }
+    @Test void textModerationBlocksBothNonStreamingAndStreamingBeforeModel() {
+        var service=mock(ChatService.class);var safety=mock(com.zzp.aiagent.core.CoreContentSafetyClient.class);
+        doThrow(new com.zzp.aiagent.exception.BusinessException(com.zzp.aiagent.exception.ErrorCode.CONTENT_REVIEW_REQUIRED))
+                .when(safety).requireSafeText(anyString(),anyString(),anyString());
+        var controller=controller(service,mock(com.zzp.aiagent.repository.GalleryPictureRepository.class),safety);
+        String conversation=UUID.randomUUID().toString();
+        var servlet=new MockHttpServletRequest();servlet.setAttribute(VerifiedIdentity.ATTRIBUTE,identity(10,new AtomicBoolean(true)));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(servlet));
+        ChatRequest body=new ChatRequest("needs review",conversation,null,null,null,"chat",null,false,null,null,false);
+        assertThatThrownBy(()->controller.chat(body)).isInstanceOfSatisfying(
+                com.zzp.aiagent.exception.BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo(40201));
+        var events=controller.chatStream(body).collectList().block(Duration.ofSeconds(5));
+        assertThat(events.getFirst().type()).isEqualTo("started");
+        assertThat(events.getLast().type()).isEqualTo("error");
+        assertThat(events.getLast().content()).isEqualTo("内容需要进一步审核");
+        verifyNoInteractions(service);
+        verify(safety,times(2)).requireSafeText(eq("needs review"),anyString(),startsWith("ai-text:"));
     }
 }

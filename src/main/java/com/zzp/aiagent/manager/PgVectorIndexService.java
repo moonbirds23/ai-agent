@@ -22,8 +22,6 @@ public class PgVectorIndexService implements VectorIndexService {
 
     private final VectorStore vectorStore;
     private final com.zzp.aiagent.repository.GalleryPictureRepository pictures;
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
-    private com.zzp.aiagent.core.CorePictureClient core;
 
     public PgVectorIndexService(VectorStore vectorStore, com.zzp.aiagent.repository.GalleryPictureRepository pictures) {
         this.vectorStore = vectorStore;
@@ -64,12 +62,10 @@ public class PgVectorIndexService implements VectorIndexService {
         }
         try {
             long owner = com.zzp.aiagent.security.UserExecutionContext.requireUserId();
-            String filter="ownerUserId == " + owner + " || (visibility == 'PUBLIC' && reviewStatus == 'APPROVED')";
-            if(core!=null){
-                var spaces=core.request("/api/v1/spaces","GET",null);
-                List<Long> ids=new java.util.ArrayList<>();spaces.forEach(space->{long id=space.path("id").asLong();if(id>0)ids.add(id);});
-                if(!ids.isEmpty())filter+=" || spaceId in ["+ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))+"]";
-            }
+            // launch-plan §5.2: the semantic recall set is the acting user's personal scope only.
+            // Team spaces get a dedicated resource path later and the public gallery is served by
+            // core directly, so neither is mixed into this default candidate set.
+            String filter="ownerUserId == " + owner;
             List<Document> docs = vectorStore.similaritySearch(
                     org.springframework.ai.vectorstore.SearchRequest.builder()
                             .query(query)

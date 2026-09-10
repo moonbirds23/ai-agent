@@ -18,6 +18,7 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
     private final CorePictureClient core;
     private final ObjectProvider<HybridGalleryRetriever> retriever;
     private final ImageDownloadService download;
+    private final ObjectProvider<PictureAiProfileService> profileService;
     @Override public GalleryPicture upload(GalleryUploadRequest request){
         String value=request.imageBase64();ThrowUtils.throwIf(value==null || value.isBlank(),ErrorCode.PARAMS_ERROR);
         String mime="image/png";int comma=value.indexOf(',');
@@ -25,11 +26,15 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
         byte[] bytes;try{bytes=Base64.getDecoder().decode(value);}catch(IllegalArgumentException e){throw new BusinessException(ErrorCode.IMAGE_FORMAT_INVALID);}
         mime=ImageBytes.mediaType(bytes);
         GalleryPicture saved=core.upload(bytes,mime,request.name(),false,null);
+        indexAfterSave(saved,bytes,mime);
         return saved;
     }
     @Override public GalleryPicture importUrl(GalleryImportUrlRequest request){
         var image=download.download(request.imageUrl());
-        return core.upload(image.bytes(),ImageBytes.mediaType(image.bytes()),request.name(),false,null);
+        String mime=ImageBytes.mediaType(image.bytes());
+        GalleryPicture saved=core.upload(image.bytes(),mime,request.name(),false,null);
+        indexAfterSave(saved,image.bytes(),mime);
+        return saved;
     }
     @Override public GalleryPicture saveGenerated(com.zzp.aiagent.model.dto.image.ImageGenerationResult result,String name){
         byte[] bytes;
@@ -42,12 +47,22 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
         }
         var turn=com.zzp.aiagent.conversation.TurnExecutionContext.get();
         ThrowUtils.throwIf(turn==null,ErrorCode.CONFLICT_ERROR,"生成图保存必须属于已接受的 turn");
-        return core.upload(bytes,ImageBytes.mediaType(bytes),name,true,"turn:"+turn.id()+":generated");
+        String mime=ImageBytes.mediaType(bytes);
+        var provenance=new LinkedHashMap<String,String>();
+        Object provider=result.metadata()==null?null:result.metadata().get("provider");
+        if(provider!=null){provenance.put("provider","ZHIPU");provenance.put("model",provider.toString());}
+        provenance.put("turnId",turn.id().toString());
+        String conversationKey=turn.conversationKey();
+        int separator=conversationKey.lastIndexOf(':');
+        if(separator>=0 && separator+1<conversationKey.length())provenance.put("conversationId",conversationKey.substring(separator+1));
+        GalleryPicture saved=core.upload(bytes,mime,name,true,"turn:"+turn.id()+":generated",provenance);
+        indexAfterSave(saved,bytes,mime);
+        return saved;
     }
     @Override public GalleryPageResult listAll(GalleryQueryRequest q){
         int page=q.page()==null?1:q.page(),size=q.pageSize()==null?20:q.pageSize();
         ThrowUtils.throwIf(page<1 || size<1 || size>100,ErrorCode.PARAMS_ERROR);
-        var data=catalog((page-1)*size,size,q.keyword(),q.category(),q.tags(),q.favoritedOnly(),q.sourceType());
+        var data=catalog((page-1)*size,size,q.keyword(),q.category(),q.tags(),q.favoritedOnly(),q.sourceType(),recallScope(q.favoritedOnly()),null);
         var list=new ArrayList<GalleryPicture>();data.path("records").forEach(node->list.add(core.picture(node)));
         return new GalleryPageResult(list,data.path("total").asLong(),page,size);
     }
@@ -72,11 +87,34 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
     @Override public List<GalleryPicture> findByHash(String hash){throw new UnsupportedOperationException("Core performs atomic deduplication");}
     @Override public List<GalleryPicture> searchByKeyword(String query,int limit){return findAllPaged(0,Math.min(limit,100),query,null,null,false,null);}
     @Override public List<GalleryPicture> findAllPaged(int offset,int limit,String keyword,String category,List<String> tags,Boolean favorite,String source){
-        var list=new ArrayList<GalleryPicture>();catalog(offset,limit,keyword,category,tags,favorite,source).path("records").forEach(node->list.add(core.picture(node)));return list;
+        var list=new ArrayList<GalleryPicture>();catalog(offset,limit,keyword,category,tags,favorite,source,recallScope(favorite),null).path("records").forEach(node->list.add(core.picture(node)));return list;
     }
-    @Override public int countFiltered(String keyword,String category,List<String> tags,Boolean favorite,String source){return catalog(0,1,keyword,category,tags,favorite,source).path("total").asInt();}
-    private com.fasterxml.jackson.databind.JsonNode catalog(int offset,int limit,String keyword,String category,List<String> tags,Boolean favorite,String source){
-        var body=new LinkedHashMap<String,Object>();body.put("offset",offset);body.put("limit",limit);body.put("keyword",keyword);body.put("category",category);body.put("tags",tags);body.put("favoritedOnly",favorite);body.put("sourceType",source);
+    @Override public int countFiltered(String keyword,String category,List<String> tags,Boolean favorite,String source){return catalog(0,1,keyword,category,tags,favorite,source,recallScope(favorite),null).path("total").asInt();}
+    /**
+     * Explicit-reference recall: metadata for exactly these picture ids. Core still re-authorizes
+     * every id through requirePicture(REFERENCE), so the id list narrows nothing by itself.
+     */
+    public List<GalleryPicture> listExplicit(List<Long> pictureIds){
+        if(pictureIds==null || pictureIds.isEmpty())return List.of();
+        List<Long> distinct=pictureIds.stream().distinct().limit(100).toList();
+        var list=new ArrayList<GalleryPicture>();
+        catalog(0,distinct.size(),null,null,null,false,null,"EXPLICIT_IDS",distinct).path("records").forEach(node->list.add(core.picture(node)));
+        return list;
+    }
+    /**
+     * launch-plan §5.2: the gallery default is the personal-owned scope; favorites is a separate
+     * view. Team spaces and the public gallery are never mixed into the default recall.
+     */
+    private static String recallScope(Boolean favoritedOnly){
+        return Boolean.TRUE.equals(favoritedOnly)?"PERSONAL_FAVORITES":"PERSONAL_OWNED";
+    }
+    private com.fasterxml.jackson.databind.JsonNode catalog(int offset,int limit,String keyword,String category,List<String> tags,Boolean favorite,String source,String scope,List<Long> pictureIds){
+        var body=new LinkedHashMap<String,Object>();body.put("offset",offset);body.put("limit",limit);body.put("keyword",keyword);body.put("category",category);body.put("tags",tags);body.put("favoritedOnly",favorite);body.put("sourceType",source);body.put("scope",scope);
+        if(pictureIds!=null && !pictureIds.isEmpty())body.put("pictureIds",pictureIds);
         return core.request("/internal/v1/pictures/catalog","POST",body);
+    }
+    private void indexAfterSave(GalleryPicture picture,byte[] bytes,String mime){
+        try { profileService.getObject().analyzeDirect(picture,bytes,mime); }
+        catch (RuntimeException failure) { org.slf4j.LoggerFactory.getLogger(getClass()).warn("[CoreGallery] 图片已保存但画像索引失败 pictureId={}",picture.id(),failure); }
     }
 }
