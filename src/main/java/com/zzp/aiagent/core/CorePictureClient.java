@@ -75,7 +75,7 @@ public class CorePictureClient {
             payload.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"picture."+extension+"\"\r\nContent-Type: "+mime+"\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             payload.write(bytes);payload.write(("\r\n--"+boundary+"--\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             byte[] body=payload.toByteArray();String contentType="multipart/form-data; boundary="+boundary;
-            if(!generated){var data=response(send("/api/v1/pictures","POST",body,contentType,key),1024*1024);return get(data.path("id").asLong());}
+            if(!generated){var data=response(send("/api/v1/pictures","POST",body,contentType,key),1024*1024);return get(data.path("picture").path("id").asLong());}
             RuntimeException last=null;
             for(int attempt=0;attempt<2;attempt++){
                 try{var data=response(send("/internal/v1/pictures/generated","POST",body,contentType,key),1024*1024);return get(data.asLong());}
