@@ -75,6 +75,19 @@ spring:
     schemas: ai
     default-schema: ai
     table: ai_flyway_schema_history
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:picture_mq}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 5
+        concurrency: 2
+        max-concurrency: 4
+        auto-startup: ${APP_MQ_ENABLED:false}
   application:
     name: aiagent
   lifecycle:
@@ -86,6 +99,10 @@ spring:
       add-mappings: false
 
 app:
+  mq:
+    enabled: ${APP_MQ_ENABLED:false}
+    vision-rate-limit-per-minute: ${AI_MQ_VISION_RPM:30}
+    max-retry-count: ${AI_MQ_MAX_RETRY_COUNT:2}
   health:
     probe-timeout: ${AI_HEALTH_PROBE_TIMEOUT:2s}
     external-cache-ttl: ${AI_HEALTH_EXTERNAL_CACHE_TTL:1m}

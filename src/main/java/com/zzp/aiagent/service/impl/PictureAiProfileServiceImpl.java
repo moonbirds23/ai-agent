@@ -14,9 +14,11 @@ import com.zzp.aiagent.repository.PictureAiProfileRepository;
 import com.zzp.aiagent.manager.ObjectStorageService;
 import com.zzp.aiagent.manager.VectorIndexService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.Base64;
@@ -37,6 +39,7 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     private final ObjectStorageService storageService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final com.zzp.aiagent.core.CorePictureClient core;
+    private final TransactionTemplate transactionTemplate;
 
     public PictureAiProfileServiceImpl(PictureAiProfileRepository repository,
                                        VectorIndexService vectorIndexService,
@@ -46,18 +49,31 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
                                        ObjectStorageService storageService,
                                        org.springframework.jdbc.core.JdbcTemplate jdbc,
                                        com.zzp.aiagent.core.CorePictureClient core) {
+        this(repository, vectorIndexService, visionAnalysisService, mapper, galleryService, storageService, jdbc, core, null);
+    }
+
+    @Autowired
+    public PictureAiProfileServiceImpl(PictureAiProfileRepository repository,
+                                       VectorIndexService vectorIndexService,
+                                       VisionAnalysisService visionAnalysisService,
+                                       ObjectMapper mapper,
+                                       @Lazy GalleryService galleryService,
+                                       ObjectStorageService storageService,
+                                       org.springframework.jdbc.core.JdbcTemplate jdbc,
+                                       com.zzp.aiagent.core.CorePictureClient core,
+                                       @Autowired(required = false) TransactionTemplate transactionTemplate) {
         this.repository = repository;
         this.vectorIndexService = vectorIndexService;
         this.visionAnalysisService = visionAnalysisService;
         this.mapper = mapper;
         this.galleryService = galleryService;
         this.storageService = storageService;
-        this.jdbc=jdbc;
-        this.core=core;
+        this.jdbc = jdbc;
+        this.core = core;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Override
-    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyze(Long pictureId) {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");
@@ -71,7 +87,6 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     }
 
     @Override
-    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyzeDirect(GalleryPicture picture, byte[] imageBytes, String contentType) {
         ThrowUtils.throwIf(picture == null || picture.id() == null,
                 ErrorCode.PARAMS_ERROR, "图片信息不能为空");
@@ -82,7 +97,6 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     }
 
     @Override
-    @org.springframework.transaction.annotation.Transactional
     public PictureAiProfile analyzeDirectWithBase64(GalleryPicture picture, String base64Data, String contentType) {
         ThrowUtils.throwIf(picture == null || picture.id() == null,
                 ErrorCode.PARAMS_ERROR, "图片信息不能为空");
@@ -91,22 +105,25 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
 
     private PictureAiProfile doAnalyze(GalleryPicture picture, String imageBase64, String contentType) {
         Long pictureId = picture.id();
-        jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","profile:"+pictureId);
-        var current=repository.findByPictureId(pictureId);
-        if(current.isPresent()){
-            reportAfterCommit(picture,current.get().vectorStatus());
-            return current.get();
+        // 1. Lock-free fast-path check outside DB transaction.
+        var existing = repository.findByPictureId(pictureId);
+        if (existing.isPresent()) {
+            reportNow(picture, "READY", vectorStatusLabel(existing.get().vectorStatus()));
+            return existing.get();
         }
 
-        // 1. Call vision analysis
+        // 2. Call remote GLM-4.5V vision model COMPLETELY OUTSIDE any DB transaction or advisory lock
+        // so HikariCP connections are never held across multi-second LLM HTTP calls.
         VisionAnalysisResult analysis;
-        try{analysis=visionAnalysisService.analyze(null, imageBase64, null);}
-        catch(RuntimeException failure){reportNow(picture,"FAILED","FAILED");throw failure;}
+        try {
+            analysis = visionAnalysisService.analyze(null, imageBase64, null);
+        } catch (RuntimeException failure) {
+            reportNow(picture, "FAILED", "FAILED");
+            throw failure;
+        }
 
-        // 2. Build indexText from GalleryPicture metadata
+        // 3. Build profile payload in memory.
         String indexText = buildIndexText(picture, analysis);
-
-        // 3. Build and save profile
         PictureAiProfile profile = PictureAiProfile.pending(
                 pictureId,
                 analysis.subject(),
@@ -120,24 +137,48 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
                 indexText
         ).withAnalyzedAt(LocalDateTime.now());
 
-        PictureAiProfile saved = repository.save(profile);
+        // 4. Short DB transaction: acquire advisory lock, double-check, and persist profile.
+        PictureAiProfile saved = inShortTransaction(() -> {
+            if (jdbc != null) {
+                jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", "profile:" + pictureId);
+            }
+            var concurrent = repository.findByPictureId(pictureId);
+            if (concurrent.isPresent()) {
+                return concurrent.get();
+            }
+            return repository.save(profile);
+        });
 
-        // 4. Index to vector store
-        try {
-            index(pictureId);
-        } catch (Exception e) {
-            log.warn("[ProfileService] 向量索引失败 pictureId={}，标记状态", pictureId, e);
-            PictureAiProfile failed = saved.withVectorStatus(-1);
-            repository.save(failed);
-            reportAfterCommit(picture,-1);
-            return failed;
+        // 5. Index to vector store outside DB transaction (calls remote embedding API).
+        if (saved.vectorStatus() == null || saved.vectorStatus() != 1) {
+            try {
+                index(pictureId);
+            } catch (Exception e) {
+                log.warn("[ProfileService] 向量索引失败 pictureId={}，标记状态", pictureId, e);
+                PictureAiProfile failed = saved.withVectorStatus(-1);
+                repository.save(failed);
+                reportNow(picture, "READY", "FAILED");
+                return failed;
+            }
         }
 
-        PictureAiProfile result=repository.findByPictureId(pictureId)
+        PictureAiProfile result = repository.findByPictureId(pictureId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PROFILE_OPERATION_FAILED,
                         "画像保存后读取失败 pictureId=" + pictureId));
-        reportAfterCommit(picture,result.vectorStatus());
+        reportNow(picture, "READY", vectorStatusLabel(result.vectorStatus()));
         return result;
+    }
+
+    private <T> T inShortTransaction(java.util.function.Supplier<T> action) {
+        if (transactionTemplate == null) {
+            return action.get();
+        }
+        return transactionTemplate.execute(status -> action.get());
+    }
+
+    private static String vectorStatusLabel(Integer vectorStatus) {
+        return vectorStatus != null && vectorStatus == 1 ? "READY"
+                : vectorStatus != null && vectorStatus < 0 ? "FAILED" : "PENDING";
     }
 
     @Override

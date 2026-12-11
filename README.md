@@ -122,7 +122,8 @@ IMAGE_RETRIEVAL_MODE=mcp mvn spring-boot:run -Dspring-boot.run.profiles=local
 
 - **存储**：PostgreSQL（元数据） + 本地文件系统 / COS（图片文件）
 - **向量**：PGVector，Embedding-2 模型，1024 维，IVFFlat 索引
-- **AI 画像**：GLM-4.5V 视觉模型分析 → `PictureAiProfile`（主题/风格/色彩/构图/光影/氛围）
+- **AI 画像**：GLM-4.5V 视觉模型分析 → `PictureAiProfile`（主题/风格/色彩/构图/光影/氛围），推理 I/O 已剥离数据库长事务
+- **跨服务异步索引（RabbitMQ + Outbox 消费）**：消费 `Picture-Backend` 经 Outbox 发布的 `picture.uploaded` / `updated` / `visibility.changed` / `deleted` 事件；经无用户 Token 依赖的系统内部通道 `/internal/v1/system/pictures/{id}/**` 拉取内容；基于 `ai.mq_consumed_event`（V5）去重与 `source_version` 防乱序，结合 Redis 视觉限流、手动 ACK、`5s → 30s → DLQ` 重试与 OpenTelemetry **Span Link** 保障最终一致性与孤儿向量清理
 - **去重**：SHA-256 哈希（上传/导入前自动检查）
 - **缓存图库**：对话图片自动以 CACHE 位置入库，定时清理
 

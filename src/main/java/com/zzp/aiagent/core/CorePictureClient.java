@@ -50,6 +50,42 @@ public class CorePictureClient {
         request("/internal/v1/pictures/"+pictureId+"/profile-status","POST",Map.of(
                 "sourceVersion",sourceVersion,"profileStatus",profileStatus,"vectorStatus",vectorStatus));
     }
+    /**
+     * System-mode internal metadata read for asynchronous RabbitMQ consumers (no user Bearer token).
+     */
+    public GalleryPicture getSystemPictureMetadata(Long pictureId){
+        try{
+            var data=response(sendSystem("/internal/v1/system/pictures/"+pictureId+"/metadata","GET",new byte[0],"application/json"),1024*1024);
+            return picture(data);
+        }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+    }
+    /**
+     * System-mode internal image byte download for asynchronous RabbitMQ vision indexing.
+     */
+    public byte[] getSystemPictureContent(Long pictureId){
+        try{
+            var result=sendSystem("/internal/v1/system/pictures/"+pictureId+"/content","GET",new byte[0],"application/json");
+            try(var input=result.body()){
+                if(result.statusCode()==404)throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+                if(result.statusCode()==403)throw new BusinessException(ErrorCode.CONTENT_REVIEW_REQUIRED,"图片未通过安全审核");
+                if(result.statusCode()!=200 || !result.headers().firstValue("Content-Type").orElse("").startsWith("image/"))
+                    throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+                byte[] bytes=input.readNBytes(20*1024*1024+1);
+                ThrowUtils.throwIf(bytes.length>20*1024*1024,ErrorCode.IMAGE_TOO_LARGE);
+                return bytes;
+            }
+        }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+    }
+    /**
+     * System-mode profile status callback after asynchronous RabbitMQ indexing.
+     */
+    public void reportSystemProfileStatus(Long pictureId,Long sourceVersion,String profileStatus,String vectorStatus){
+        try{
+            byte[] body=json.writeValueAsBytes(Map.of(
+                    "sourceVersion",sourceVersion,"profileStatus",profileStatus,"vectorStatus",vectorStatus));
+            response(sendSystem("/internal/v1/system/pictures/"+pictureId+"/profile-status","POST",body,"application/json"),1024*1024);
+        }catch(BusinessException|LoginFailure error){throw error;}catch(Exception failure){throw unavailable();}
+    }
     public byte[] content(Long id){
         try {
             var result=send("/internal/v1/pictures/"+id+"/content","GET",new byte[0],"application/json",null);
@@ -123,8 +159,27 @@ public class CorePictureClient {
                 .header("X-Actor-User-Id",Long.toString(actor.userId())).header("Content-Type",contentType)
                 .method(method,bytes.length==0?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(bytes));
         if(key!=null)builder.header("X-Idempotency-Key",key);
+        injectTraceparent(builder);
         try{return http.send(builder.build(),HttpResponse.BodyHandlers.ofInputStream());}
         catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw unavailable();}
+    }
+    private HttpResponse<java.io.InputStream> sendSystem(String path,String method,byte[] bytes,String contentType) throws Exception {
+        if(secret.isBlank())throw new LoginFailure(503);
+        var builder=HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(30))
+                .header("X-Internal-Token",secret)
+                .header("X-System-Principal","ai-indexer")
+                .header("Content-Type",contentType)
+                .method(method,bytes.length==0?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(bytes));
+        injectTraceparent(builder);
+        try{return http.send(builder.build(),HttpResponse.BodyHandlers.ofInputStream());}
+        catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw unavailable();}
+    }
+    private static void injectTraceparent(HttpRequest.Builder builder){
+        var ctx=io.opentelemetry.api.trace.Span.current().getSpanContext();
+        if(ctx!=null && ctx.isValid()){
+            String flags=ctx.isSampled()?"01":"00";
+            builder.header("traceparent","00-"+ctx.getTraceId()+"-"+ctx.getSpanId()+"-"+flags);
+        }
     }
     private JsonNode response(HttpResponse<java.io.InputStream> response,int limit) throws Exception {
         try(var input=response.body()){
