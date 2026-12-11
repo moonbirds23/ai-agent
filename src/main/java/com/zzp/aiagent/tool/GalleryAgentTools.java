@@ -292,10 +292,10 @@ public class GalleryAgentTools {
                     effectiveDimensions);
 
             boolean autoSave = readSaveGeneratedToGallery(toolContext);
-            boolean savedToGallery = false;
+            GalleryPicture savedPicture = null;
             if (autoSave) {
-                savedToGallery = saveToGallery(prompt, effectiveStyle, result);
-                if (savedToGallery) {
+                savedPicture = saveToGallery(prompt, effectiveStyle, result);
+                if (savedPicture != null) {
                     log.info("[AgentTools] 图片生成成功，已自动入库");
                 } else {
                     log.warn("[AgentTools] 图片生成成功，但自动入库失败");
@@ -304,22 +304,26 @@ public class GalleryAgentTools {
                 log.info("[AgentTools] 图片生成成功 (未入库，等待用户确认)");
             }
 
+            String deliveredImageUrl = savedPicture != null ? savedPicture.url() : result.imageUrl();
+            String deliveredImageBase64 = savedPicture != null ? null : result.imageBase64();
             progressContext.imageGenerated(toolContext, new ImageGeneratedEventVO(
-                    result.imageUrl(),
-                    result.imageBase64(),
+                    deliveredImageUrl,
+                    deliveredImageBase64,
                     prompt,
                     result.revisedPrompt(),
                     effectiveStyle,
                     effectiveDimensions,
-                    result.metadata()
+                    result.metadata(),
+                    savedPicture != null ? savedPicture.id() : null,
+                    savedPicture != null
             ));
             progressContext.done(toolContext, "generateImage", "图片生成完成");
             Map<String, Object> output = new LinkedHashMap<>();
-            output.put("imageUrl", result.imageUrl() != null ? result.imageUrl() : "");
-            output.put("imageBase64", result.imageBase64() != null ? result.imageBase64() : "");
+            output.put("imageUrl", deliveredImageUrl != null ? deliveredImageUrl : "");
+            output.put("imageBase64", deliveredImageBase64 != null ? deliveredImageBase64 : "");
             output.put("revisedPrompt", result.revisedPrompt() != null ? result.revisedPrompt() : "");
             taskLedger.recordSuccess(turnId, "generateImage", input, output, ToolExecutionRecord.IMAGE_GENERATED);
-            if (autoSave && savedToGallery) {
+            if (autoSave && savedPicture != null) {
                 return "图片已生成并自动保存到图库。可以在左侧图库面板查看。";
             } else if (autoSave) {
                 return "图片已生成，但自动保存到图库失败。可以在界面中点击保存按钮手动保存。";
@@ -489,28 +493,15 @@ public class GalleryAgentTools {
         return value instanceof String text ? text : fallback;
     }
 
-    private boolean saveToGallery(String prompt, String style, ImageGenerationResult result) {
+    private GalleryPicture saveToGallery(String prompt, String style, ImageGenerationResult result) {
         try {
             String name = prompt.length() > 80 ? prompt.substring(0, 80) + "..." : prompt;
-            List<String> tags = style != null && !style.isBlank()
-                    ? List.of(style) : List.of();
-            if (result.imageBase64() != null && !result.imageBase64().isBlank()) {
-                GalleryUploadRequest req = new GalleryUploadRequest(
-                        result.imageBase64(), name, result.revisedPrompt(),
-                        "ai-generated", tags, null, StorageLocation.MAIN);
-                GalleryPicture saved = galleryService.upload(req);
-                log.info("[AgentTools] 生成图片已保存 pictureId={}", saved.id());
-            } else if (result.imageUrl() != null && !result.imageUrl().isBlank()) {
-                GalleryImportUrlRequest req = new GalleryImportUrlRequest(
-                        result.imageUrl(), name, result.revisedPrompt(),
-                        "ai-generated", tags);
-                GalleryPicture saved = galleryService.importUrl(req);
-                log.info("[AgentTools] 生成图片已通过URL导入 pictureId={}", saved.id());
-            }
-            return true;
+            GalleryPicture saved=galleryService.saveGenerated(result,name);
+            log.info("[AgentTools] 生成图片已由 core 幂等保存 pictureId={}", saved.id());
+            return saved;
         } catch (Exception e) {
             log.warn("[AgentTools] 保存生成图片失败", e);
-            return false;
+            return null;
         }
     }
 

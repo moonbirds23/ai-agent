@@ -19,6 +19,7 @@ public final class AgentObservationNames {
     public static final String VERIFIER = "agent.verifier";
     public static final String RECOVERY = "agent.recovery";
     public static final String MEMORY_WRITE = "agent.memory.write";
+    public static final String EVAL_ATTEMPT = "agent.eval.attempt";
 
     private AgentObservationNames() {
     }

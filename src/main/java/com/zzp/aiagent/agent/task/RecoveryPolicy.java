@@ -23,8 +23,13 @@ public class RecoveryPolicy {
         }
 
         Map<String, Boolean> stepResults = TaskVerifier.verifySteps(plan, records);
-        long passedCount = stepResults.values().stream().filter(Boolean::booleanValue).count();
-        long totalRequired = plan.steps().stream().filter(TaskStep::required).count();
+        List<TaskStep> requiredToolSteps = plan.steps().stream()
+                .filter(step -> step.required() && step.toolName() != null)
+                .toList();
+        long passedCount = requiredToolSteps.stream()
+                .filter(step -> Boolean.TRUE.equals(stepResults.get(step.code())))
+                .count();
+        long totalRequired = requiredToolSteps.size();
 
         if (plan.requiresGeneration()
                 && hasFailed(records, "pexelsSearchPhotos")
@@ -52,6 +57,9 @@ public class RecoveryPolicy {
         }
         if (hasFailed(records, "generateImage")) {
             return RecoveryAction.retry("图片生成失败，可稍后重试或简化生成描述", "generateImage");
+        }
+        if (plan.requiresGeneration()) {
+            return RecoveryAction.retry("图片生成步骤尚未执行，请重试生成", "generateImage");
         }
         if (plan.requiresImage()) {
             return RecoveryAction.askUser("当前任务需要图片输入，请上传图片或选择图库参考图");

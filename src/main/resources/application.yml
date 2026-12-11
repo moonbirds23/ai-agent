@@ -25,6 +25,7 @@ spring:
         completions-path: /chat/completions
         options:
           model: glm-4-flash
+          max-tokens: ${ZHIPU_TEXT_MAX_OUTPUT_TOKENS:2048}
       embedding:
         enabled: true
         embeddings-path: /embeddings
@@ -34,15 +35,15 @@ spring:
       observations:
         log-query-response: false
       pgvector:
-        initialize-schema: true
+        initialize-schema: false
         index-type: ivfflat
         distance-type: cosine_distance
         dimensions: 1024
-        schema-name: public
+        schema-name: ai
         table-name: picture_vector_store
     mcp:
       client:
-        enabled: true
+        enabled: ${MCP_CLIENT_ENABLED:false}
         name: ai-agent-image-retrieval-client
         version: 1.0.0
         request-timeout: 20s
@@ -64,13 +65,29 @@ spring:
           max-idle: 4
           min-idle: 1
   datasource:
-    url: jdbc:postgresql://localhost:5432/ai_agent
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ai_agent}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
   flyway:
     enabled: true
-    locations: classpath:db/migration
+    locations: classpath:db/ai
+    schemas: ai
+    default-schema: ai
+    table: ai_flyway_schema_history
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:picture_mq}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 5
+        concurrency: 2
+        max-concurrency: 4
+        auto-startup: ${APP_MQ_ENABLED:false}
   application:
     name: aiagent
   lifecycle:
@@ -82,6 +99,75 @@ spring:
       add-mappings: false
 
 app:
+  mq:
+    enabled: ${APP_MQ_ENABLED:false}
+    vision-rate-limit-per-minute: ${AI_MQ_VISION_RPM:30}
+    max-retry-count: ${AI_MQ_MAX_RETRY_COUNT:2}
+  health:
+    probe-timeout: ${AI_HEALTH_PROBE_TIMEOUT:2s}
+    external-cache-ttl: ${AI_HEALTH_EXTERNAL_CACHE_TTL:1m}
+  usage:
+    enabled: ${AI_USAGE_GOVERNANCE_ENABLED:true}
+    allowlist-only: ${AI_PAID_MODEL_ALLOWLIST_ONLY:true}
+    allowed-user-ids: ${AI_PAID_MODEL_ALLOWED_USER_IDS:}
+    reservation-ttl: ${AI_USAGE_RESERVATION_TTL:15m}
+    daily-platform-budget-micros: ${AI_DAILY_PLATFORM_BUDGET_MICROS:0}
+    budget-alert-micros: ${AI_DAILY_BUDGET_ALERT_MICROS:0}
+    actions:
+      TEXT_CHAT:
+        daily-quota: ${AI_TEXT_DAILY_QUOTA:0}
+        reserved-units: 1
+        reserved-cost-micros: ${AI_TEXT_WORST_COST_MICROS:0}
+        provider: zhipu
+        model: glm-4-flash
+      IMAGE_ANALYSIS:
+        daily-quota: ${AI_VISION_DAILY_QUOTA:0}
+        reserved-units: 1
+        reserved-cost-micros: ${AI_VISION_WORST_COST_MICROS:0}
+        provider: zhipu
+        model: ${ZHIPU_VISION_MODEL:glm-4.5v}
+      TEXT_TO_IMAGE:
+        daily-quota: ${AI_TEXT_TO_IMAGE_DAILY_QUOTA:0}
+        reserved-units: 1
+        reserved-cost-micros: ${AI_TEXT_TO_IMAGE_WORST_COST_MICROS:0}
+        provider: zhipu
+        model: cogview-4
+      REFERENCE_TO_IMAGE:
+        daily-quota: ${AI_REFERENCE_IMAGE_DAILY_QUOTA:0}
+        reserved-units: 1
+        reserved-cost-micros: ${AI_REFERENCE_IMAGE_WORST_COST_MICROS:200000}
+        provider: tokenhub
+        model: hy-image-v3
+      GALLERY_SEMANTIC_SEARCH:
+        daily-quota: ${AI_GALLERY_SEARCH_DAILY_QUOTA:0}
+        reserved-units: 1
+        reserved-cost-micros: ${AI_GALLERY_SEARCH_WORST_COST_MICROS:0}
+        provider: zhipu
+        model: embedding-2
+  rate-limit:
+    window-ms: ${RATE_LIMIT_WINDOW_MS:60000}
+    chat-limit: ${RATE_LIMIT_CHAT:10}
+    upload-limit: ${RATE_LIMIT_UPLOAD:10}
+    external-image-limit: ${RATE_LIMIT_EXTERNAL_IMAGE:30}
+    default-limit: ${RATE_LIMIT_DEFAULT:30}
+    auxiliary-ip-multiplier: ${RATE_LIMIT_IP_MULTIPLIER:10}
+    usage-admission-enabled: ${AI_USAGE_ADMISSION_ENABLED:true}
+    admission-namespace-version: ${AI_USAGE_ADMISSION_NAMESPACE:v1}
+    admission-lease-ttl-ms: ${AI_USAGE_ADMISSION_LEASE_TTL_MS:180000}
+    user-turn-concurrency: ${AI_USER_TURN_CONCURRENCY:0}
+    default-action-limit: ${AI_DEFAULT_SHORT_WINDOW_LIMIT:0}
+    action-limits:
+      TEXT_CHAT: ${AI_TEXT_SHORT_WINDOW_LIMIT:0}
+      IMAGE_ANALYSIS: ${AI_VISION_SHORT_WINDOW_LIMIT:0}
+      TEXT_TO_IMAGE: ${AI_TEXT_TO_IMAGE_SHORT_WINDOW_LIMIT:0}
+      REFERENCE_TO_IMAGE: ${AI_REFERENCE_IMAGE_SHORT_WINDOW_LIMIT:0}
+      GALLERY_SEMANTIC_SEARCH: ${AI_GALLERY_SEARCH_SHORT_WINDOW_LIMIT:0}
+    default-provider-model-concurrency: ${AI_DEFAULT_PROVIDER_CONCURRENCY:0}
+    provider-model-concurrency:
+      zhipu_glm-4-flash: ${AI_ZHIPU_TEXT_GLOBAL_CONCURRENCY:0}
+      zhipu_glm-4.5v: ${AI_ZHIPU_VISION_GLOBAL_CONCURRENCY:0}
+      zhipu_cogview-4: ${AI_ZHIPU_IMAGE_GLOBAL_CONCURRENCY:0}
+      tokenhub_hy-image-v3: ${AI_TOKENHUB_GLOBAL_CONCURRENCY:0}
   observability:
     agent:
       enabled: ${AGENT_OBSERVABILITY_ENABLED:true}
@@ -143,7 +229,6 @@ app:
     read-timeout-seconds: 30
     search-max-results: 5
     max-download-count: 3
-  api-key: ${APP_API_KEY:}
   agent:
     execution-mode: hybrid
     max-tool-calls-per-turn: 8
@@ -198,7 +283,7 @@ resilience4j:
 server:
   port: 8231
   servlet:
-    context-path: /api
+    context-path: /
   shutdown: graceful
 
 # management 健康检查 + 就绪探针
@@ -224,6 +309,11 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db,redis,core
       show-details: when-authorized
 
 # springdoc-openapi

@@ -19,6 +19,8 @@ import com.zzp.aiagent.service.StyleTemplateService;
 import com.zzp.aiagent.service.VisionAnalysisService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -134,19 +136,24 @@ public class BackendToolExecutor implements ToolExecutor {
                                              ToolExecutionContext context) {
         Object rawImage = context.input().toolContext().get("imageBase64");
         String imageBase64 = rawImage instanceof String value ? value : "";
-        if (imageBase64.isBlank()) {
+        Object rawImageUrl = context.input().toolContext().get("imageUrl");
+        String imageUrl = rawImageUrl instanceof String value ? value : "";
+        if (imageBase64.isBlank() && imageUrl.isBlank()) {
             return ToolExecutionRecord.failure(turnId, "analyzeImage", input,
                     "Current turn has no image to analyze");
         }
         String instruction = stringValue(input.get("instruction"));
         VisionAnalysisResult result = visionAnalysisService.analyze(
                 instruction.isBlank() ? context.input().userText() : instruction,
-                imageBase64, null);
+                imageBase64, imageUrl);
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("subject", safe(result.subject()));
+        output.put("scene", safe(result.scene()));
         output.put("style", safe(result.style()));
         output.put("colors", safe(result.colors()));
         output.put("composition", safe(result.composition()));
+        output.put("lighting", safe(result.lighting()));
+        output.put("mood", safe(result.mood()));
         output.put("imagePrompt", safe(result.imagePrompt()));
         return ToolExecutionRecord.success(turnId, "analyzeImage", input, output,
                 ToolExecutionRecord.NONE);
@@ -160,40 +167,32 @@ public class BackendToolExecutor implements ToolExecutor {
         ImageGenerationResult result = imageGenerationService.generate(
                 prompt, style.isBlank() ? null : style, dimensions.isBlank() ? null : dimensions);
 
+        boolean autoSave = Boolean.TRUE.equals(context.input().toolContext().get("saveGeneratedToGallery"));
+        GalleryPicture savedPicture = null;
+        if (autoSave) {
+            String name = prompt.length() > 80 ? prompt.substring(0, 80) + "..." : prompt;
+            try {
+                savedPicture = galleryService.saveGenerated(result, name);
+                log.info("[BackendToolExecutor] generated image saved by core pictureId={}", savedPicture.id());
+            } catch (RuntimeException error) {
+                log.warn("[BackendToolExecutor] generated image save failed", error);
+            }
+        }
+        String deliveredImageUrl = savedPicture != null ? savedPicture.url() : result.imageUrl();
+        String deliveredImageBase64 = savedPicture != null ? null : result.imageBase64();
         Map<String, Object> output = new LinkedHashMap<>();
-        output.put("imageUrl", safe(result.imageUrl()));
-        output.put("imageBase64", safe(result.imageBase64()));
+        output.put("imageUrl", safe(deliveredImageUrl));
+        output.put("imageBase64", safe(deliveredImageBase64));
         output.put("revisedPrompt", safe(result.revisedPrompt()));
+        output.put("savedToGallery", savedPicture != null);
         progressContext.recordGeneratedImage(turnId, new ImageGeneratedEventVO(
-                result.imageUrl(), result.imageBase64(), prompt, result.revisedPrompt(),
-                style, dimensions, result.metadata()));
-        Map<String, Object> verifiedInput = new LinkedHashMap<>();
-        verifiedInput.put("prompt", prompt);
-        verifiedInput.put("style", style);
-        verifiedInput.put("dimensions", dimensions);
-        verifiedInput.put("referencePictureIds", referencedPictureIds(context));
+                deliveredImageUrl, deliveredImageBase64, prompt, result.revisedPrompt(),
+                style, dimensions, result.metadata(),
+                savedPicture != null ? savedPicture.id() : null,
+                savedPicture != null));
         return ToolExecutionRecord.success(turnId, "generateImage",
-                verifiedInput,
+                Map.of("prompt", prompt, "style", style, "dimensions", dimensions),
                 output, ToolExecutionRecord.IMAGE_GENERATED);
-    }
-
-    private static List<Long> referencedPictureIds(ToolExecutionContext context) {
-        return context.completedRecords().stream()
-                .filter(record -> record.success() && "searchGallery".equals(record.toolName()))
-                .map(record -> record.output().get("pictureIds"))
-                .filter(Iterable.class::isInstance)
-                .map(Iterable.class::cast)
-                .flatMap(ids -> {
-                    List<Long> values = new java.util.ArrayList<>();
-                    ids.forEach(id -> {
-                        if (id instanceof Number number) {
-                            values.add(number.longValue());
-                        }
-                    });
-                    return values.stream();
-                })
-                .distinct()
-                .toList();
     }
 
     private ToolExecutionRecord searchPexels(String turnId, Map<String, Object> input,
@@ -248,10 +247,11 @@ public class BackendToolExecutor implements ToolExecutor {
 
     private String buildGenerationPrompt(Map<String, Object> input, ToolExecutionContext context) {
         String requested = stringValue(input.get("prompt"));
-        if (!requested.isBlank() && requested.chars().allMatch(c -> c < 128)) {
+        boolean continuation = isContinuationInstruction(context.input().userText());
+        if (!continuation && !requested.isBlank() && requested.chars().allMatch(c -> c < 128)) {
             return requested;
         }
-        StringBuilder source = new StringBuilder(context.input().userText());
+        StringBuilder source = new StringBuilder(generationPromptSource(context.input()));
         if (context.input().executionContext() != null && !context.input().executionContext().isBlank()) {
             source.append("\nReference context:\n").append(context.input().executionContext());
         }
@@ -267,17 +267,42 @@ public class BackendToolExecutor implements ToolExecutor {
         return generated != null && !generated.isBlank() ? generated.strip() : context.input().userText();
     }
 
+    static String generationPromptSource(com.zzp.aiagent.agent.executor.AgentInput input) {
+        String current = safe(input.userText()).strip();
+        if (!isContinuationInstruction(current)) return current;
+
+        String previous = input.memoryMessages().stream()
+                .filter(message -> message.getMessageType() == MessageType.USER)
+                .map(Message::getText)
+                .filter(text -> text != null && !text.isBlank())
+                .filter(text -> !isContinuationInstruction(text))
+                .reduce((first, second) -> second)
+                .orElse("");
+        if (previous.isBlank()) return current;
+        return "Original image request:\n" + previous.strip()
+                + "\nFollow-up instruction:\n" + current
+                + "\nPreserve the original subject and constraints unless the follow-up explicitly changes them.";
+    }
+
+    static boolean isContinuationInstruction(String value) {
+        if (value == null) return false;
+        String text = value.strip().toLowerCase();
+        if (text.length() > 24) return false;
+        return containsAny(text,
+                "继续", "重新生成", "再生成", "再来一张", "重试", "换一张", "是的", "好的",
+                "continue", "regenerate", "try again", "another one", "yes");
+    }
+
     private static String pictureSummary(GalleryPicture picture) {
         return "[ID:" + picture.id() + "] " + safe(picture.name()) + " "
                 + safe(picture.introduction()) + " tags=" + picture.tags();
     }
 
     private static ImageCandidateVO toCandidate(PexelsPhoto photo) {
-        String displayUrl = photo.src().medium() != null && !photo.src().medium().isBlank()
-                ? photo.src().medium() : photo.src().large();
+        String displayUrl = "/api/v1/ai/external-images/PEXELS/"+photo.id()+"/content";
         String title = photo.alt() != null && !photo.alt().isBlank()
                 ? photo.alt() : photo.photographer() + " photo";
-        return new ImageCandidateVO(title, displayUrl, photo.url(), "pexels", 1.0);
+        return new ImageCandidateVO(title, displayUrl, photo.url(), "pexels", 1.0,"PEXELS",photo.id());
     }
 
     private static String resolveStyle(Map<String, Object> input, String userText) {

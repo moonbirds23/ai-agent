@@ -10,6 +10,9 @@ import com.zzp.aiagent.agent.task.TaskVerifier;
 import com.zzp.aiagent.agent.task.ToolExecutionRecord;
 import com.zzp.aiagent.model.dto.chat.ChatRequest;
 import com.zzp.aiagent.tool.ToolExecutor;
+import com.zzp.aiagent.tool.ToolProgressContext;
+import com.zzp.aiagent.model.vo.StreamEventVO;
+import reactor.core.publisher.Sinks;
 import com.zzp.aiagent.observability.AgentTelemetry;
 import com.zzp.aiagent.observability.AgentObservationNames;
 import io.micrometer.observation.ObservationRegistry;
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -74,6 +78,34 @@ class ManualReactExecutorTest {
         assertThat(meters.get("agent.tool.calls").counter().count()).isEqualTo(1);
         assertThat(meters.get("agent.tool.duration").timer().totalTime(
                 java.util.concurrent.TimeUnit.MILLISECONDS)).isEqualTo(75.0);
+    }
+
+    @Test
+    void emitsStepStartBeforeTheBlockingToolReturnsAndCompletionAfterwards() {
+        TaskLedger ledger = new TaskLedger();
+        ToolProgressContext progress = new ToolProgressContext();
+        Sinks.Many<StreamEventVO> sink = Sinks.many().multicast().onBackpressureBuffer();
+        var events = new CopyOnWriteArrayList<StreamEventVO>();
+        sink.asFlux().subscribe(events::add);
+        progress.bind("turn-live", "chat-live", sink);
+        ToolExecutor toolExecutor = (turnId, step, context) -> {
+            assertThat(events).extracting(StreamEventVO::type).containsExactly("task_step_started");
+            return ToolExecutionRecord.success(turnId, step.toolName(), step.input(), Map.of("ok", true),
+                    ToolExecutionRecord.NONE, 1L, 2L);
+        };
+        ManualReactExecutor executor = new ManualReactExecutor(ledger, toolExecutor,
+                telemetry(TestObservationRegistry.create(), new SimpleMeterRegistry()), progress);
+        TaskPlan plan = new TaskPlan("turn-live", TaskType.IMAGE_GENERATION, "test",
+                List.of(com.zzp.aiagent.agent.task.TaskStep.of("generate", "正在生成图片", true, "generateImage")),
+                false, false, false, Map.of());
+        ledger.startPlan(plan);
+
+        AgentResult result = executor.execute(AgentInput.of("test", "", List.of(), null,
+                Map.of("turnId", "turn-live"), "chat-live", plan));
+
+        assertThat(result.state()).isEqualTo(AgentState.FINISHED);
+        assertThat(events).extracting(StreamEventVO::type)
+                .containsExactly("task_step_started", "task_step_completed");
     }
 
     private static AgentTelemetry telemetry(ObservationRegistry observations,

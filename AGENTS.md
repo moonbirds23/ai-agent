@@ -20,28 +20,21 @@
 
 This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
 
-## 双 AI 协作规则
+## AI 执行与协作规则
 
-当前项目由两个本地 AI 协同修改：**Codex 负责格局规划，Claude Code 负责任务执行**。两者都可以读写代码，但默认按下列边界协作，避免重复改动、方向漂移和上下文互相覆盖。
+默认由 **Codex 负责规划、代码实现、测试验证、验收和文档回填**。取消“Codex 只规划、Claude Code 默认执行”的分工，不再自动生成要求用户转交 Claude Code 的命令或交接步骤。只有用户明确指定其他执行者时才切换。
 
-### 角色分工
+### 执行流程
 
-| 角色 | 默认职责 | 不默认承担 |
-|------|----------|------------|
-| Codex | 架构判断、任务拆分、方案取舍、风险识别、验收标准、跨模块一致性、文档规则更新 | 大批量机械改代码、连续小步实现 |
-| Claude Code | 按既定方案落地实现、补测试、跑命令验证、修编译错误、整理局部代码 | 未经确认的大方向重构、改技术路线、推翻既定边界 |
+1. **先定方向，再动代码**：涉及架构、模块边界、数据模型、AI 链路、存储方案、迁移策略时，先明确方案与验收标准；已确认范围由 Codex 直接实施，不重复要求移交。
+2. **小任务可直接执行**：明确的 Bug 修复、补测试、字段透传、样式微调、命令验证等，由 Codex 直接处理，不做无关重构。
+3. **执行结果要回填**：Codex 完成后说明改了什么、验证了什么、遗留什么，并更新任务状态与交接记录。
+4. **同一时间只认一个执行者**：同一批文件不能由多个 AI 同时修改；接手前检查实时工作树并保护已有改动。用户明确切换执行者后，原执行者不再继续修改该批文件。
+5. **冲突以用户最新指令为准**：优先级为用户最新指令 > 本文档协作规则 > 既有实现习惯 > AI 自己的偏好。
 
-### 协作流程
+### 任务与结果记录
 
-1. **先定方向，再动代码**：涉及架构、模块边界、数据模型、AI 链路、存储方案、迁移策略时，先由 Codex 给出方案和验收标准，再交给 Claude Code 执行。
-2. **小任务可直接执行**：明确的 Bug 修复、补测试、字段透传、样式微调、命令验证等，可由 Claude Code 直接改，但不得顺手做无关重构。
-3. **执行结果要回填**：Claude Code 完成后应说明改了什么、验证了什么、遗留什么；Codex 后续根据结果决定是否调整规划或更新本文档。
-4. **同一时间只认一个执行者**：同一批文件不要让两个 AI 同时改。若一个 AI 已开始改某个模块，另一个 AI 只做阅读、评审或规划，除非用户明确切换执行者。
-5. **冲突以用户最新指令为准**：当 Codex 规划、Claude 实现、用户口头要求不一致时，优先级为：用户最新指令 > 本文档协作规则 > 既有实现习惯 > AI 自己的偏好。
-
-### 交接格式
-
-Codex 给 Claude Code 的任务应尽量包含：
+实施任务书应尽量包含：
 
 - 背景：为什么要改，和当前项目目标的关系
 - 范围：允许改哪些模块，哪些不要碰
@@ -49,12 +42,12 @@ Codex 给 Claude Code 的任务应尽量包含：
 - 验收：至少包含编译/测试命令，必要时包含接口或手工验证步骤
 - 风险：已知坑、兼容点、需要保留的行为
 
-Claude Code 回传执行结果应尽量包含：
+执行结果应尽量包含：
 
 - 变更摘要：按业务影响说，不只列文件
 - 验证结果：跑过哪些命令，失败原因是什么
-- 偏离说明：如果实现和 Codex 方案不同，说明为什么
-- 待确认点：需要用户或 Codex 再判断的地方
+- 偏离说明：如果实现和已确认方案不同，说明为什么
+- 待确认点：确实需要用户判断的地方
 
 ### 禁止事项
 
@@ -112,6 +105,14 @@ Claude Code 回传执行结果应尽量包含：
 - 构建工具：Maven（`mvn`），系统 JDK 1.8，需指定 `JAVA_HOME="D:/develop/java/JDK/jdk-21"`
 - 端口 `8231`，context-path `/api`
 - **Git push 需要代理**：`git config --global http.proxy http://127.0.0.1:6234`
+
+## 联合上线身份约定（阶段 D）
+
+- Codex 同时执行两个服务。外部使用 `/api/v1` + `Authorization: Bearer`，旧 API Key、旧路由不再开放。
+- 身份必须经过共享 Sa-Token 与 core 当前 `auth_version/status` 校验；异步和 Reactor 使用显式捕获的 `UserExecutionContext`。任务持久化/资源写入前重新验证，禁止自行构造生产身份。
+- Redis 登录 DB 默认 1，业务缓存 DB 0。启动 AI 服务还需 `CORE_BASE_URL`、`INTERNAL_SERVICE_TOKEN`；空配置不会放行。
+- D 已在隔离库完成 owner 查询约束与会话命名空间/归档。E 继续 ai Schema、core 图片终审和生成图内部保存。旧单用户数据库不能直接视为有效多用户数据。
+- 详细结果与边界见 `.ai/handoffs/2026-09-04-stage-d-execution.md`。本地验证产物与凭证仅在 gitignored `var/stage-d/`。
 
 ## 常用命令
 
@@ -447,7 +448,6 @@ public interface ImageGenerationService {
 | **PromptOptimizeAdvisor 无输入时模型幻觉** | 用户发"继续上一个任务"、空描述等无头指令时，DeepSeek 随机猜测主题 | 模型在缺少上下文时自行推测，非记忆污染 | 暂无，后续可在 PromptOptimize 中检测有效需求描述 |
 | **多模态记忆序列化丢失图片引用** | RedisChatMemory 只有 `instanceof String` 分支提取 imageRefs，但 `Media.getData()` 实际类型是 `URI`（URL传图）或 `ByteArrayResource`（base64传图），两者都不匹配 → imageRefs 恒为 null；且 `LocalObjectStorageService.getUrl()` 返回 `/api/gallery/files/{id}` 相对路径，`toMessage()` 中 `new URL(relativePath)` 直接抛 MalformedURLException | `RedisChatMemory.java:90` `toRecord()` 的 `filter(m -> m.getData() instanceof String)` 遗漏了 URI 和 ByteArrayResource 两种类型；`LocalObjectStorageService.java:70-76` `getUrl()` 未补全 baseUrl | 图片分析模式走手动 `chatMemory.add()` 只存纯文本，绕开了此 Bug；已通过 ImageRef 分类型存储（GALLERY/TEXT_DESCRIPTION）修复 |
 | **chat_memory_retrieve_size 不生效** | `PictureApp` 中 `.param("chat_memory_retrieve_size", 10/50)` 传参无效，MCMA 每次从 `ChatMemory.get()` 取全部消息全部注入 Prompt，消息越多 token 消耗越大 | Spring AI 1.0.0 GA 的 `MessageChatMemoryAdvisor` Builder 没有 `chatMemoryRetrieveSize()` 方法，类中也不存在 `CHAT_MEMORY_RETRIEVE_SIZE` 常量——该参数在 GA 版本被移除了，MCMA 的 `before()` 方法不对消息列表做截断 | `RedisChatMemory.get()` 内部改用 `LRANGE key (len-N) (len-1)` 只取最后 N 条，从 Redis 网络层截断 |
-| **MCP SSE 不传播逐调用 W3C Trace Context** | Spring AI 1.0.0 + MCP SDK 0.10.0 的 SSE Transport 在真实 `tools/call` POST 中不携带 `traceparent` / `tracestate`，不能建立严格的跨进程父子 Trace | MCP Client 传输对象在构造期创建并复用请求 Builder，逐调用发送路径没有可靠的 Trace Context 注入点 | MCP Server 创建独立 Trace，通过真实 Span Link 关联主应用 MCP Client Span，并记录 `agent.mcp.trace_context_propagated=false`；不得用业务 ID 冒充父子链。后续可升级框架、替换传输或自定义逐请求注入 |
 
 ## 当前进度
 

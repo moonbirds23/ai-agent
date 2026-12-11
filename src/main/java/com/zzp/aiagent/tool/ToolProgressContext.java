@@ -124,6 +124,18 @@ public class ToolProgressContext {
         }
     }
 
+    public void manualStepStarted(String turnId, String stepCode, String description) {
+        emit(turnId, binding -> StreamEventVO.taskStepStarted(binding.chatId(), stepCode, description));
+    }
+
+    public void manualStepCompleted(String turnId, String stepCode, String description) {
+        emit(turnId, binding -> StreamEventVO.taskStepCompleted(binding.chatId(), stepCode, description));
+    }
+
+    public void manualStepFailed(String turnId, String stepCode, String error) {
+        emit(turnId, binding -> StreamEventVO.taskStepFailed(binding.chatId(), stepCode, error));
+    }
+
     public ToolTraceSnapshot snapshot(String turnId) {
         ToolTrace trace = turnId != null ? traces.get(turnId) : null;
         if (trace == null) {
@@ -202,6 +214,16 @@ public class ToolProgressContext {
         Sinks.EmitResult result = binding.sink().tryEmitNext(event);
         if (result.isFailure()) {
             log.debug("[ToolProgress] 进度事件发送失败 chatId={} result={} event={}", binding.chatId(), result, event);
+        }
+    }
+
+    private void emit(String turnId, java.util.function.Function<Binding, StreamEventVO> eventFactory) {
+        if (turnId == null || turnId.isBlank()) return;
+        Binding binding = bindings.get(turnId);
+        if (binding == null) return;
+        Sinks.EmitResult result = binding.sink().tryEmitNext(eventFactory.apply(binding));
+        if (result.isFailure()) {
+            log.debug("[ToolProgress] 手动步骤事件发送失败 chatId={} result={}", binding.chatId(), result);
         }
     }
 

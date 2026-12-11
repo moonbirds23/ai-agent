@@ -20,6 +20,21 @@ public interface PictureAiProfileService {
 
     PictureAiProfile getByPictureId(Long pictureId);
     List<PictureAiProfile> listByPictureIds(List<Long> pictureIds);
+
+    /**
+     * Batch-loads profiles using already-authorized picture snapshots to avoid redundant
+     * core authorization round-trips on hot RAG retrieval paths.
+     */
+    default List<PictureAiProfile> listByAuthorizedPictures(List<GalleryPicture> authorizedPictures) {
+        if (authorizedPictures == null || authorizedPictures.isEmpty()) {
+            return List.of();
+        }
+        return listByPictureIds(authorizedPictures.stream()
+                .map(GalleryPicture::id)
+                .filter(java.util.Objects::nonNull)
+                .toList());
+    }
+
     void index(Long pictureId);
     void removeIndex(Long pictureId);
 }

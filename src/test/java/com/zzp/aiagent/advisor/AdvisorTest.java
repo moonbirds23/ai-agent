@@ -254,6 +254,9 @@ class AdvisorTest {
 
             String text = response.chatResponse().getResult().getOutput().getText();
             assertThat(text).isEqualTo(ErrorCode.EMPTY_MESSAGE.getMessage());
+            assertThat(ExceptionGuardAdvisor.guardedFailure(response))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            error -> assertThat(error.getCode()).isEqualTo(ErrorCode.EMPTY_MESSAGE.getCode()));
         }
 
         @Test
@@ -267,6 +270,20 @@ class AdvisorTest {
 
             String text = response.chatResponse().getResult().getOutput().getText();
             assertThat(text).isEqualTo(ErrorCode.SYSTEM_ERROR.getMessage());
+            assertThat(ExceptionGuardAdvisor.guardedFailure(response)).isNotNull();
+        }
+
+        @Test
+        @DisplayName("供应商 401 → 标记为 AI 鉴权失败")
+        void providerUnauthorized_isMarkedAsAuthenticationFailure() {
+            ChatClientRequest req = requestWithUserText("test");
+            CallAdvisorChain chain = mock(CallAdvisorChain.class);
+            when(chain.nextCall(any())).thenThrow(new RuntimeException("HTTP 401 unauthorized"));
+
+            BusinessException failure = ExceptionGuardAdvisor.guardedFailure(advisor.adviseCall(req, chain));
+
+            assertThat(failure).isNotNull();
+            assertThat(failure.getCode()).isEqualTo(ErrorCode.AI_AUTH_FAILED.getCode());
         }
 
         /**

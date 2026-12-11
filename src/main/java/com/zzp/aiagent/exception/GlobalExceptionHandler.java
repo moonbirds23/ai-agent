@@ -18,8 +18,22 @@ import java.nio.file.AccessDeniedException;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.zzp.aiagent.usage.UsageLimitException.class)
+    public BaseResponse<?> handleUsageLimit(com.zzp.aiagent.usage.UsageLimitException e) {
+        return new BaseResponse<>(e.getCode(), e.details(), e.getMessage());
+    }
+
+    @ExceptionHandler(com.zzp.aiagent.security.LoginFailure.class)
+    public BaseResponse<?> handleLogin(com.zzp.aiagent.security.LoginFailure failure,
+            jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(failure.status());
+        response.setContentType("application/json;charset=UTF-8");
+        return ResultUtils.error(failure.code(), failure.getMessage());
+    }
+
     @ExceptionHandler(BusinessException.class)
-    public BaseResponse<?> handleBusiness(BusinessException e) {
+    public BaseResponse<?> handleBusiness(BusinessException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setContentType("application/json;charset=UTF-8");
         log.warn("BusinessException code={} exceptionType={}",
                 e.getCode(), e.getClass().getSimpleName());
         return ResultUtils.error(e.getCode(), e.getMessage());

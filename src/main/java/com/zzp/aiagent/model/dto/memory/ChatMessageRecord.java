@@ -14,15 +14,23 @@ public record ChatMessageRecord(
         String content,
         List<ImageRef> imageRefs,
         Map<String, Object> metadata,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        String turnId,
+        Map<String, Object> result
 ) {
+    public ChatMessageRecord(Long id, String conversationId, String role, String content,
+                             List<ImageRef> imageRefs, Map<String, Object> metadata,
+                             LocalDateTime createdAt) {
+        this(id, conversationId, role, content, imageRefs, metadata, createdAt, null, null);
+    }
+
     public ChatMessageRecord(String conversationId, String role, String content,
                              List<ImageRef> imageRefs, Map<String, Object> metadata) {
-        this(null, conversationId, role, content, imageRefs, metadata, null);
+        this(null, conversationId, role, content, imageRefs, metadata, null, null, null);
     }
 
     public ChatMessageRecord(String conversationId, String role, String content) {
-        this(null, conversationId, role, content, null, null, null);
+        this(null, conversationId, role, content, null, null, null, null, null);
     }
 
     public MessageRecord toMessageRecord() {

@@ -12,9 +12,7 @@ import com.zzp.aiagent.agent.task.StepStatus;
 import com.zzp.aiagent.agent.task.TaskLedger;
 import com.zzp.aiagent.agent.task.TaskPlan;
 import com.zzp.aiagent.agent.task.TaskPromptBuilder;
-import com.zzp.aiagent.agent.task.TaskStep;
 import com.zzp.aiagent.agent.task.TaskType;
-import com.zzp.aiagent.agent.task.TaskVerifier;
 import com.zzp.aiagent.agent.task.ToolExecutionRecord;
 import com.zzp.aiagent.agent.task.VerificationResult;
 import com.zzp.aiagent.common.ThrowUtils;
@@ -36,11 +34,11 @@ import com.zzp.aiagent.memory.MemoryWriter;
 import com.zzp.aiagent.observability.AgentObservationKeys;
 import com.zzp.aiagent.observability.AgentObservationNames;
 import com.zzp.aiagent.observability.AgentTelemetry;
-import com.zzp.aiagent.observability.DemoCaseContext;
 import com.zzp.aiagent.service.ChatMediaService;
 import com.zzp.aiagent.service.ChatService;
 import com.zzp.aiagent.service.ConversationLimitService;
 import com.zzp.aiagent.service.GalleryService;
+import com.zzp.aiagent.service.ImageCreationService;
 import com.zzp.aiagent.service.PictureAiProfileService;
 import com.zzp.aiagent.service.RagService;
 import com.zzp.aiagent.tool.CurrentImageContext;
@@ -56,14 +54,11 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.contextpropagation.ObservationThreadLocalAccessor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,7 +106,10 @@ public class ChatServiceImpl implements ChatService {
     private final RagService ragService;
     private final PromptReferenceAssembler promptReferenceAssembler;
     private final AgentTelemetry telemetry;
+    /** G4.4 显式参考生图编排；为 null 时参考生图路由不生效（既有链路不受影响）。 */
+    private final ImageCreationService imageCreationService;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ChatServiceImpl(GalleryService galleryService,
                            PictureAiProfileService pictureAiProfileService,
                            ChatMediaService chatMediaService,
@@ -127,7 +125,8 @@ public class ChatServiceImpl implements ChatService {
                            PromptBudgetManager promptBudgetManager,
                            RagService ragService,
                            PromptReferenceAssembler promptReferenceAssembler,
-                           AgentTelemetry telemetry) {
+                           AgentTelemetry telemetry,
+                           ImageCreationService imageCreationService) {
         this.galleryService = galleryService;
         this.pictureAiProfileService = pictureAiProfileService;
         this.chatMediaService = chatMediaService;
@@ -144,6 +143,30 @@ public class ChatServiceImpl implements ChatService {
         this.ragService = ragService;
         this.promptReferenceAssembler = promptReferenceAssembler;
         this.telemetry = telemetry;
+        this.imageCreationService = imageCreationService;
+    }
+
+    /** 兼容既有单测的构造器：不注入参考生图编排，路由整体不生效。 */
+    public ChatServiceImpl(GalleryService galleryService,
+                           PictureAiProfileService pictureAiProfileService,
+                           ChatMediaService chatMediaService,
+                           ConversationLimitService conversationLimitService,
+                           CurrentImageContext currentImageContext,
+                           ToolProgressContext toolProgressContext,
+                           TaskLedger taskLedger,
+                           RecoveryPolicy recoveryPolicy,
+                           WorkflowEngine workflowEngine,
+                           MemoryContextBuilder memoryContextBuilder,
+                           MemoryWriter memoryWriter,
+                           TaskPromptBuilder taskPromptBuilder,
+                           PromptBudgetManager promptBudgetManager,
+                           RagService ragService,
+                           PromptReferenceAssembler promptReferenceAssembler,
+                           AgentTelemetry telemetry) {
+        this(galleryService, pictureAiProfileService, chatMediaService, conversationLimitService,
+                currentImageContext, toolProgressContext, taskLedger, recoveryPolicy, workflowEngine,
+                memoryContextBuilder, memoryWriter, taskPromptBuilder, promptBudgetManager, ragService,
+                promptReferenceAssembler, telemetry, null);
     }
 
     // ── 非流式入口 ──────────────────────────────────────────────────
@@ -151,7 +174,7 @@ public class ChatServiceImpl implements ChatService {
     @Override
     public ChatResponseVO chat(ChatRequest request, String chatId) {
         String turnId = newTurnId(chatId);
-        AgentTelemetry.AgentObservation turn = turnObservation(chatId, turnId, request);
+        AgentTelemetry.AgentObservation turn = turnObservation(chatId, turnId);
         try (Observation.Scope ignored = turn.openScope()) {
             return chatObserved(request, chatId, turnId, turn);
         } catch (RuntimeException e) {
@@ -167,38 +190,46 @@ public class ChatServiceImpl implements ChatService {
                                         AgentTelemetry.AgentObservation turn) {
         conversationLimitService.checkLimit(chatId);
         GalleryPicture saved = autoSaveToCacheGallery(request);
+        if (referenceImageRouteApplies(request)) {
+            return referenceImageRoute(request, chatId, turnId);
+        }
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        currentImageContext.bind(turnId, extractImageBase64(request));
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request, plan);
+        currentImageContext.bind(turnId, effectiveImageBase64);
 
         try {
             String rawUserText = request.message() != null ? request.message() : "";
-            String executionContext = buildExecutionContext(request, plan, chatId);
-            Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
+            PreparedTurnContext prepared = prepareTurnContext(request, plan, chatId);
+            String executionContext = prepared.executionContext();
+            // The text model plans tool calls only. Vision analysis receives image bytes from
+            // CurrentImageContext, while generation consumes RAG text; attaching media here
+            // makes the text-only model reject otherwise valid generation requests.
+            Media media = null;
             Map<String, Object> ctx = toolContext(chatId, turnId, request);
-            ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+            ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
+            ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
             AgentInput input = AgentInput.of(rawUserText, executionContext,
-                    memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
+                    prepared.memoryMessages(), media, ctx, chatId, plan);
 
             AgentResult result = workflowEngine.execute(input, plan);
-            String response = result.state() == AgentState.ERROR ? result.content() : result.content();
+            if (result.isError()) {
+                throw executionFailure(result.content());
+            }
+            String response = result.content();
             String effectiveResponse = executePlannedFallbackIfNeeded(plan, turnId, response);
-            String safeResponse = verifyComposeAndRecover(
-                    effectiveResponse, turnId, request, plan);
+            String safeResponse = verifyComposeAndRecover(effectiveResponse, turnId);
             VerificationResult verification = taskLedger.getVerification(turnId);
             turn.lowCardinality(AgentObservationKeys.Low.OUTCOME,
-                            result.state() == AgentState.ERROR ? "error" : "success")
-                    .lowCardinality(AgentObservationKeys.Low.TASK_OUTCOME,
-                            verification != null && verification.deliverable()
-                                    ? "completed" : "failed");
+                    result.state() == AgentState.ERROR ? "error" : "success");
             writeTrustedMemoryObserved(chatId, turnId, rawUserText, safeResponse, verification,
                     request.referencePictureIds());
 
             ImageGeneratedEventVO imageData = toolProgressContext.getGeneratedImage(turnId);
             if (verification != null && verification.deliverable() && imageData != null) {
                 return ChatResponseVO.imageGenerated(chatId, imageData.imageUrl(),
-                        imageData.imageBase64(), safeResponse);
+                        imageData.imageBase64(), safeResponse, imageData.pictureId(), imageData.savedToGallery());
             }
             return responseForVerification(chatId, safeResponse, verification);
         } finally {
@@ -214,7 +245,7 @@ public class ChatServiceImpl implements ChatService {
     public Flux<StreamEventVO> chatStream(ChatRequest request, String chatId) {
         return Flux.defer(() -> {
             String turnId = newTurnId(chatId);
-            AgentTelemetry.AgentObservation turn = turnObservation(chatId, turnId, request);
+            AgentTelemetry.AgentObservation turn = turnObservation(chatId, turnId);
             long startedNanos = System.nanoTime();
             AtomicBoolean firstToken = new AtomicBoolean();
             AtomicBoolean failed = new AtomicBoolean();
@@ -231,13 +262,8 @@ public class ChatServiceImpl implements ChatService {
                     .doOnNext(event -> {
                         if ("token".equals(event.type()) && firstToken.compareAndSet(false, true)) {
                             Duration ttft = Duration.ofNanos(System.nanoTime() - startedNanos);
-                            turn.highCardinality(
-                                            AgentObservationKeys.High.HTTP_TIME_TO_FIRST_SSE_TOKEN_MS,
-                                            ttft.toMillis())
-                                    .event("agent.http.first_sse_token");
+                            turn.event("response.first_token");
                             telemetry.record("agent.response.time.to.first.token", ttft,
-                                    AgentObservationKeys.Low.OUTCOME, "success");
-                            telemetry.record("agent.http.time.to.first.sse.token", ttft,
                                     AgentObservationKeys.Low.OUTCOME, "success");
                         }
                     })
@@ -256,18 +282,25 @@ public class ChatServiceImpl implements ChatService {
                                                     AtomicBoolean failed) {
         conversationLimitService.checkLimit(chatId);
         GalleryPicture saved = autoSaveToCacheGallery(request);
+        if (referenceImageRouteApplies(request)) {
+            return referenceImageStream(request, chatId, turnId);
+        }
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        currentImageContext.bind(turnId, extractImageBase64(request));
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request, plan);
+        currentImageContext.bind(turnId, effectiveImageBase64);
 
         String rawUserText = request.message() != null ? request.message() : "";
-        String executionContext = buildExecutionContext(request, plan, chatId);
-        Media media = chatMediaService.createMedia(saved, request.imageBase64(), request.imageUrl());
+        PreparedTurnContext prepared = prepareTurnContext(request, plan, chatId);
+        String executionContext = prepared.executionContext();
+        // See the non-streaming path: keep binary image input out of the text planner call.
+        Media media = null;
         Map<String, Object> ctx = toolContext(chatId, turnId, request);
-        ctx.put("imageBase64", extractImageBase64(request) != null ? extractImageBase64(request) : "");
+        ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
+        ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
         AgentInput input = AgentInput.of(rawUserText, executionContext,
-                memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
+                prepared.memoryMessages(), media, ctx, chatId, plan);
         AgentExecutor executor = workflowEngine.selectExecutor(plan);
 
         StringBuilder accumulator = new StringBuilder();
@@ -310,7 +343,7 @@ public class ChatServiceImpl implements ChatService {
         Flux<StreamEventVO> doneEvent = Flux.defer(() -> {
             String fullText = accumulator.toString();
             String effectiveText = executePlannedFallbackIfNeeded(plan, turnId, fullText);
-            String safeText = verifyComposeAndRecover(effectiveText, turnId, request, plan);
+            String safeText = verifyComposeAndRecover(effectiveText, turnId);
             VerificationResult verification = taskLedger.getVerification(turnId);
             writeTrustedMemoryObserved(chatId, turnId, rawUserText, safeText, verification,
                     request.referencePictureIds());
@@ -366,25 +399,44 @@ public class ChatServiceImpl implements ChatService {
                                                        String turnId, TaskPlan plan) {
         return Flux.defer(() -> {
             AgentResult result = workflowEngine.execute(executor, input, plan);
+            if (result.isError()) {
+                return Flux.error(executionFailure(result.content()));
+            }
             String content = result.content() != null ? result.content() : "";
             accumulator.append(content);
 
             List<StreamEventVO> events = new java.util.ArrayList<>();
-            for (var step : plan.steps()) {
-                if (step.toolName() == null) continue;
-                StepStatus status = taskLedger.getStepStatus(turnId, step.code());
-                events.add(StreamEventVO.taskStepStarted(chatId, step.code(), step.description()));
-                if (status == StepStatus.SUCCESS) {
-                    events.add(StreamEventVO.taskStepCompleted(chatId, step.code(), step.description()));
-                } else if (status == StepStatus.FAILED) {
-                    events.add(StreamEventVO.taskStepFailed(chatId, step.code(), "步骤执行失败"));
-                }
-            }
             if (!content.isBlank()) {
                 events.add(StreamEventVO.token(content));
             }
             return Flux.fromIterable(events);
-        });
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    private record PreparedTurnContext(String executionContext, List<org.springframework.ai.chat.messages.Message> memoryMessages) {}
+
+    /**
+     * Prepares RAG execution context and conversation memory in parallel via context-propagating
+     * virtual threads when generation RAG is active, overlapping network/DB latencies without
+     * losing OpenTelemetry trace spans or user identity.
+     */
+    private PreparedTurnContext prepareTurnContext(ChatRequest request, TaskPlan plan, String chatId) {
+        if (!usesGenerationRag(plan)) {
+            return new PreparedTurnContext(
+                    buildExecutionContext(request, plan, chatId),
+                    memoryContextBuilder.build(chatId));
+        }
+        var memoryFuture = com.zzp.aiagent.observability.ContextPropagatingExecutor.supplyAsync(
+                () -> memoryContextBuilder.build(chatId));
+        String executionContext = buildExecutionContext(request, plan, chatId);
+        List<org.springframework.ai.chat.messages.Message> memoryMessages;
+        try {
+            memoryMessages = memoryFuture.join();
+        } catch (RuntimeException e) {
+            log.warn("[ChatService] 并行加载会话记忆失败，降级为同步读取: {}", e.getMessage());
+            memoryMessages = memoryContextBuilder.build(chatId);
+        }
+        return new PreparedTurnContext(executionContext, memoryMessages);
     }
 
     private String buildExecutionContext(ChatRequest request, TaskPlan plan, String chatId) {
@@ -441,14 +493,8 @@ public class ChatServiceImpl implements ChatService {
                 .highCardinality(AgentObservationKeys.High.TURN_ID, turnId);
         try (Observation.Scope ignored = observation.openScope()) {
             writeTrustedMemoryInternal(chatId, rawUserText, safeResponse, verification, referenceIds);
-            boolean written = verification != null && verification.deliverable();
             observation.lowCardinality(AgentObservationKeys.Low.OUTCOME,
-                            written ? "written" : "skipped")
-                    .lowCardinality(AgentObservationKeys.Low.MEMORY_WRITE, written)
-                    .lowCardinality(AgentObservationKeys.Low.MEMORY_WRITE_REASON,
-                            written ? "verified" : "verification_failed")
-                    .highCardinality(AgentObservationKeys.High.MEMORY_MESSAGE_COUNT,
-                            written ? 2 : 0);
+                    verification != null && verification.deliverable() ? "written" : "skipped");
         } catch (RuntimeException e) {
             observation.error(e);
             throw e;
@@ -467,8 +513,7 @@ public class ChatServiceImpl implements ChatService {
         }
     }
 
-    private String verifyComposeAndRecover(String modelResponse, String turnId,
-                                           ChatRequest request, TaskPlan plan) {
+    private String verifyComposeAndRecover(String modelResponse, String turnId) {
         AgentTelemetry.AgentObservation verifier = telemetry.start(AgentObservationNames.VERIFIER)
                 .highCardinality(AgentObservationKeys.High.TURN_ID, turnId);
         String composed;
@@ -476,43 +521,10 @@ public class ChatServiceImpl implements ChatService {
         try (Observation.Scope ignored = verifier.openScope()) {
             composed = ResponseComposer.composeVerified(modelResponse, taskLedger, turnId);
             verification = taskLedger.getVerification(turnId);
-            List<ToolExecutionRecord> records = taskLedger.getRecords(turnId);
-            boolean noSaveRequested = Boolean.FALSE.equals(request.saveGeneratedToGallery())
-                    || containsNoSaveRequest(request.message());
-            VerificationResult constrained = TaskVerifier.enforceNoSaveConstraint(
-                    verification, noSaveRequested, records);
-            if (constrained != verification) {
-                verification = constrained;
-                taskLedger.completeVerification(turnId, verification);
-                composed = ResponseComposer.compose(modelResponse, verification);
-            }
-            long requiredSteps = plan.steps().stream()
-                    .filter(TaskStep::required)
-                    .filter(step -> step.toolName() != null)
-                    .count();
-            long completedRequiredSteps = plan.steps().stream()
-                    .filter(TaskStep::required)
-                    .filter(step -> step.toolName() != null)
-                    .filter(step -> records.stream().anyMatch(record ->
-                            record.success() && step.toolName().equals(record.toolName())))
-                    .count();
             verifier.lowCardinality(AgentObservationKeys.Low.VERIFICATION_STATUS,
                     verification != null
                             ? verification.status().name().toLowerCase(java.util.Locale.ROOT)
-                            : "unavailable")
-                    .lowCardinality(AgentObservationKeys.Low.VERIFY_VERDICT,
-                            verificationVerdict(verification))
-                    .lowCardinality(AgentObservationKeys.Low.VERIFY_NO_SAVE,
-                            noSaveVerdict(request, records))
-                    .lowCardinality(AgentObservationKeys.Low.VERIFY_RESULT_COUNT,
-                            resultCountVerdict(plan, records))
-                    .highCardinality(AgentObservationKeys.High.VERIFY_REQUIRED_STEP_COUNT,
-                            requiredSteps)
-                    .highCardinality(
-                            AgentObservationKeys.High.VERIFY_COMPLETED_REQUIRED_STEP_COUNT,
-                            completedRequiredSteps)
-                    .highCardinality(AgentObservationKeys.High.VERIFY_EVIDENCE_COUNT,
-                            records.size());
+                            : "unavailable");
         } catch (RuntimeException e) {
             verifier.error(e);
             throw e;
@@ -543,80 +555,15 @@ public class ChatServiceImpl implements ChatService {
         }
     }
 
-    private AgentTelemetry.AgentObservation turnObservation(
-            String chatId, String turnId, ChatRequest request) {
-        String message = request.message() != null ? request.message() : "";
-        AgentTelemetry.AgentObservation observation = telemetry.start(AgentObservationNames.TURN)
+    private AgentTelemetry.AgentObservation turnObservation(String chatId, String turnId) {
+        return telemetry.start(AgentObservationNames.TURN)
                 .highCardinality(AgentObservationKeys.High.CHAT_ID, chatId)
-                .highCardinality(AgentObservationKeys.High.TURN_ID, turnId)
-                .highCardinality(AgentObservationKeys.High.REQUEST_CONTENT_LENGTH,
-                        message.length())
-                .highCardinality(AgentObservationKeys.High.REQUEST_CONTENT_HASH,
-                        sha256(message))
-                .lowCardinality(AgentObservationKeys.Low.REQUEST_CONTENT_CAPTURED, false)
-                .lowCardinality(AgentObservationKeys.Low.REQUEST_MODE,
-                        request.mode() != null ? request.mode() : ChatRequest.MODE_AUTO);
-        String demoCaseId = DemoCaseContext.current();
-        if (demoCaseId != null) {
-            observation.highCardinality(AgentObservationKeys.High.DEMO_CASE_ID, demoCaseId);
-        }
-        return observation;
-    }
-
-    private static String verificationVerdict(VerificationResult verification) {
-        if (verification == null) {
-            return "fail";
-        }
-        return switch (verification.status()) {
-            case SUCCESS -> "pass";
-            case PARTIAL_SUCCESS -> "partial";
-            default -> "fail";
-        };
-    }
-
-    private static String noSaveVerdict(ChatRequest request, List<ToolExecutionRecord> records) {
-        if (!Boolean.FALSE.equals(request.saveGeneratedToGallery())
-                && !containsNoSaveRequest(request.message())) {
-            return "not_applicable";
-        }
-        boolean galleryWrite = records.stream().anyMatch(record ->
-                record.sideEffect() != null && record.sideEffect().startsWith("GALLERY_"));
-        return galleryWrite ? "fail" : "pass";
-    }
-
-    private static boolean containsNoSaveRequest(String message) {
-        if (message == null) {
-            return false;
-        }
-        String normalized = message.toLowerCase(java.util.Locale.ROOT);
-        return normalized.contains("不保存") || normalized.contains("不要保存")
-                || normalized.contains("do not save") || normalized.contains("don't save");
-    }
-
-    private static String resultCountVerdict(TaskPlan plan, List<ToolExecutionRecord> records) {
-        if (plan.taskType() != TaskType.WEB_IMAGE_SEARCH) {
-            return "not_applicable";
-        }
-        boolean hasResults = records.stream()
-                .filter(ToolExecutionRecord::success)
-                .map(record -> record.output().get("candidateCount"))
-                .filter(Number.class::isInstance)
-                .map(Number.class::cast)
-                .anyMatch(count -> count.intValue() > 0);
-        return hasResults ? "pass" : "fail";
-    }
-
-    private static String sha256(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is required by the JVM", e);
-        }
+                .highCardinality(AgentObservationKeys.High.TURN_ID, turnId);
     }
 
     private static String newTurnId(String chatId) {
+        var accepted=com.zzp.aiagent.conversation.TurnExecutionContext.get();
+        if(accepted!=null)return accepted.id().toString();
         return chatId + ":" + UUID.randomUUID();
     }
 
@@ -684,6 +631,20 @@ public class ChatServiceImpl implements ChatService {
             if (text.contains(value)) return true;
         }
         return false;
+    }
+
+    private static BusinessException executionFailure(String detail) {
+        String text = detail == null ? "" : detail.toLowerCase(java.util.Locale.ROOT);
+        if (text.contains("鉴权") || text.contains("401") || text.contains("unauthorized")) {
+            return new BusinessException(ErrorCode.AI_AUTH_FAILED);
+        }
+        if (text.contains("频繁") || text.contains("429") || text.contains("too many requests")) {
+            return new BusinessException(ErrorCode.AI_RATE_LIMIT);
+        }
+        if (text.contains("超时") || text.contains("timeout") || text.contains("timed out")) {
+            return new BusinessException(ErrorCode.AI_TIMEOUT);
+        }
+        return new BusinessException(ErrorCode.AI_MODEL_UNAVAILABLE, "AI 执行失败，请稍后重试");
     }
 
     /**
@@ -754,6 +715,108 @@ public class ChatServiceImpl implements ChatService {
         return sb.toString().trim();
     }
 
+    // ── G4.4 显式参考生图路由（最小接入） ──────────────────────────
+
+    /**
+     * T4 路由判据（收紧为 AND）：参考生图必须<b>同时</b>满足
+     * {@code mode=image_generation} 且携带 1~3 张显式参考图。
+     *
+     * <p>相对 G4.4 的修正是删掉了 {@code || generationMethod=REFERENCE_IMAGE} 这一个 OR 分支：
+     * 只有 {@code generationMethod} 的请求不再被当成参考生图（此前 chat/auto 模式会被误触发，
+     * 绕过用户选择的工作模式）。此时按下列规则处理：
+     * <ul>
+     *   <li>显式声明 {@code REFERENCE_IMAGE} 却不在生图模式：契约自相矛盾，
+     *       {@code PARAMS_ERROR}（不进入编排，也绝不静默降级去调用任何供应商）；</li>
+     *   <li>其它情况（未声明方法、{@code AUTO}、{@code TEXT_TO_IMAGE}）：返回 {@code false}，
+     *       继续走既有 agent/文生图链路，TokenHub 参考生图调用次数为 0。</li>
+     * </ul>
+     *
+     * <p>当请求已经满足“生图模式 + 参考图”的候选条件时，feature flag 关闭或编排依赖
+     * 不可用必须显式拒绝，不能静默退回旧 Agent/文生图链路。否则用户会误以为参考图已生效，
+     * 同时产生一次无意义的普通文生图费用。
+     *
+     * <p>参考生图固定永久保存到图库（T4），显式 {@code saveGeneratedToGallery=false} 属契约冲突，
+     * 在进入编排前就以 {@code PARAMS_ERROR} 拒绝。
+     */
+    private boolean referenceImageRouteApplies(ChatRequest request) {
+        String mode = request.mode() == null ? "" : request.mode().trim().toLowerCase(java.util.Locale.ROOT);
+        String method = request.generationMethod() == null
+                ? "" : request.generationMethod().trim().toUpperCase(java.util.Locale.ROOT);
+        boolean imageGenerationMode = ChatRequest.MODE_IMAGE_GENERATION.equals(mode);
+        boolean referenceMethod = ChatRequest.GENERATION_METHOD_REFERENCE_IMAGE.equals(method);
+
+        // AND 的第一半：不是生图模式就绝不进入参考生图编排，也不得调用 TokenHub。
+        ThrowUtils.throwIf(referenceMethod && !imageGenerationMode, ErrorCode.PARAMS_ERROR,
+                "generationMethod=REFERENCE_IMAGE 必须同时声明 mode=image_generation");
+        if (!imageGenerationMode) {
+            return false;
+        }
+
+        List<Long> referenceIds = request.referencePictureIds();
+        if (referenceIds == null || referenceIds.isEmpty()) {
+            return false;
+        }
+        if (ChatRequest.GENERATION_METHOD_TEXT_TO_IMAGE.equals(method)) {
+            return false;
+        }
+        ThrowUtils.throwIf(imageCreationService == null || !imageCreationService.isReferenceImageEnabled(),
+                ErrorCode.AI_MODEL_UNAVAILABLE, "参考生图未开放");
+        // 参考生图结果一律永久保存：不接受显式关闭（true/null 均按保存处理）。
+        ThrowUtils.throwIf(Boolean.FALSE.equals(request.saveGeneratedToGallery()), ErrorCode.PARAMS_ERROR,
+                "参考生图固定保存到图库，不接受 saveGeneratedToGallery=false");
+        return true;
+    }
+
+    /** 非流式参考生图：编排成功即返回 {@code image_generated}，失败按稳定业务码抛出。 */
+    private ChatResponseVO referenceImageRoute(ChatRequest request, String chatId, String turnId) {
+        ImageCreationService.ImageCreationResult result = imageCreationService.create(
+                new ImageCreationService.ImageCreationCommand(
+                        request.message(),
+                        resolveGenerationDimensions(request.message()),
+                        request.referencePictureIds(),
+                        request.referenceBindings(),
+                        request.generationMethod(),
+                        turnId,
+                        referenceGenerationKey(turnId),
+                        // 风格模板引用直接透传：{@code system:<code>} / {@code user:<uuid>}，
+                        // 也兼容旧裸系统 code；是否可用由 TemplatePromptAssembler 按 owner 解析。
+                        request.styleTemplateCode()));
+        String text = "已根据 " + result.referenceCount() + " 张参考图生成图片，并保存到图库。";
+        writeTrustedMemoryObserved(chatId, turnId, request.message(), text,
+                VerificationResult.success(text, Map.of("pictureId", result.pictureId())),
+                request.referencePictureIds());
+        // 参考生图固定永久保存：savedToGallery 恒为 true，返回值只暴露永久 pictureId/URL。
+        return ChatResponseVO.imageGenerated(chatId, result.imageUrl(), null, text,
+                result.pictureId(), true);
+    }
+
+    /** 流式参考生图：复用既有 SSE 事件类型，由 Controller 统一映射为 started/message/completed。 */
+    private Flux<StreamEventVO> referenceImageStream(ChatRequest request, String chatId, String turnId) {
+        return Flux.defer(() -> {
+            ChatResponseVO response = referenceImageRoute(request, chatId, turnId);
+            ImageGeneratedEventVO generated = new ImageGeneratedEventVO(
+                    response.imageUrl(),
+                    null,
+                    request.message(),
+                    null,
+                    null,
+                    resolveGenerationDimensions(request.message()),
+                    null,
+                    response.pictureId(),
+                    true);
+            return Flux.just(
+                    StreamEventVO.chatId(chatId),
+                    StreamEventVO.imageGenerated(chatId, generated),
+                    StreamEventVO.token(response.message()),
+                    StreamEventVO.done(chatId, response));
+        });
+    }
+
+    /** 与文生图保存同源的 turn 级幂等键：同一 turn 重放不会产生第二张业务记录。 */
+    private static String referenceGenerationKey(String turnId) {
+        return "turn:" + turnId + ":generated";
+    }
+
     // ── 公共工具 ────────────────────────────────────────────────────
 
     private String buildSelectedReferenceContext(List<Long> referenceIds) {
@@ -815,6 +878,38 @@ public class ChatServiceImpl implements ChatService {
             appendReferenceProfile(sb, profileMap.get(picture.id()));
         }
         return sb.toString().trim();
+    }
+
+    /**
+     * Turns the first authorized gallery reference into vision input ONLY when the planned turn
+     * actually requires image vision analysis, avoiding unnecessary COS/core downloads and Base64
+     * encoding on text-to-image, search, or chat turns.
+     */
+    private String resolveAnalysisImageBase64(ChatRequest request, TaskPlan plan) {
+        String uploaded = extractImageBase64(request);
+        if (uploaded != null && !uploaded.isBlank()) return uploaded;
+        if (!planNeedsVisionDownload(plan)) return null;
+        List<Long> references = request.referencePictureIds();
+        if (references == null || references.isEmpty()) return null;
+        try {
+            GalleryPicture picture = galleryService.listByIds(references).stream()
+                    .filter(item -> item != null && item.id() != null).findFirst().orElse(null);
+            if (picture == null) return null;
+            byte[] bytes = galleryService.downloadPicture(picture.id());
+            if (bytes == null || bytes.length == 0) return null;
+            String format = picture.picFormat() != null ? picture.picFormat() : "png";
+            return "data:image/" + format + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        } catch (RuntimeException error) {
+            log.warn("[SelectedRef] 无法读取参考图用于分析 errorType={}", error.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static boolean planNeedsVisionDownload(TaskPlan plan) {
+        if (plan == null) return false;
+        if (plan.taskType() == TaskType.IMAGE_ANALYSIS) return true;
+        return plan.steps() != null && plan.steps().stream()
+                .anyMatch(step -> "analyzeImage".equals(step.toolName()));
     }
 
     private void appendReferenceMetadata(StringBuilder sb, GalleryPicture picture) {

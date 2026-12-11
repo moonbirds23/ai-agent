@@ -34,7 +34,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!test")
-@RestController
+// Retired external controller; Stage D exposes only the /api/v1 contract.
 @RequestMapping("/gallery")
 @RequiredArgsConstructor
 @Tag(name = "图库管理")

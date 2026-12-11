@@ -9,6 +9,7 @@ import com.zzp.aiagent.agent.task.TaskStep;
 import com.zzp.aiagent.agent.task.ToolExecutionRecord;
 import com.zzp.aiagent.tool.ToolExecutionContext;
 import com.zzp.aiagent.tool.ToolExecutor;
+import com.zzp.aiagent.tool.ToolProgressContext;
 import com.zzp.aiagent.observability.AgentObservationKeys;
 import com.zzp.aiagent.observability.AgentObservationNames;
 import com.zzp.aiagent.observability.AgentTelemetry;
@@ -30,12 +31,20 @@ public class ManualReactExecutor implements AgentExecutor {
     private final TaskLedger taskLedger;
     private final ToolExecutor toolExecutor;
     private final AgentTelemetry telemetry;
+    private final ToolProgressContext progress;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ManualReactExecutor(TaskLedger taskLedger, ToolExecutor toolExecutor,
-                               AgentTelemetry telemetry) {
+                               AgentTelemetry telemetry, ToolProgressContext progress) {
         this.taskLedger = taskLedger;
         this.toolExecutor = toolExecutor;
         this.telemetry = telemetry;
+        this.progress = progress;
+    }
+
+    /** Compatibility constructor for isolated executor tests. */
+    public ManualReactExecutor(TaskLedger taskLedger, ToolExecutor toolExecutor, AgentTelemetry telemetry) {
+        this(taskLedger, toolExecutor, telemetry, new ToolProgressContext());
     }
 
     @Override
@@ -60,6 +69,7 @@ public class ManualReactExecutor implements AgentExecutor {
                         .stop();
                 log.warn("[ManualReact] skipping step {}, dependencies not met", step.code());
                 taskLedger.failStep(turnId, step.code(), "Dependencies not satisfied");
+                progress.manualStepFailed(turnId, step.code(), "依赖步骤未完成");
                 if (step.required()) {
                     return new AgentResult(AgentState.ERROR,
                             "Required step '" + step.code() + "' blocked by failed dependency", null);
@@ -69,9 +79,11 @@ public class ManualReactExecutor implements AgentExecutor {
 
             try (var ignored = stepObservation.openScope()) {
                 taskLedger.startStep(turnId, step.code());
+                progress.manualStepStarted(turnId, step.code(), step.description());
                 log.info("[ManualReact] executing step {}", step.code());
                 if (step.toolName() == null) {
                     taskLedger.completeStep(turnId, step.code(), null);
+                    progress.manualStepCompleted(turnId, step.code(), step.description());
                     stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "success");
                     continue;
                 }
@@ -90,18 +102,8 @@ public class ManualReactExecutor implements AgentExecutor {
                     toolObservation
                             .lowCardinality(AgentObservationKeys.Low.OUTCOME,
                                     record.success() ? "success" : "error")
-                            .lowCardinality(AgentObservationKeys.Low.TOOL_OUTCOME,
-                                    record.success() ? "success" : "failed")
                             .lowCardinality(AgentObservationKeys.Low.TOOL_SIDE_EFFECT, record.sideEffect())
                             .lowCardinality(AgentObservationKeys.Low.TOOL_RECOVERABLE, record.recoverable());
-                    int resultCount = resultCount(record);
-                    toolObservation.highCardinality(
-                            AgentObservationKeys.High.TOOL_RESULT_COUNT, resultCount);
-                    if ("generateImage".equals(record.toolName())) {
-                        toolObservation.highCardinality(
-                                AgentObservationKeys.High.GENERATION_REFERENCE_COUNT,
-                                referenceCount(record));
-                    }
                     if (!record.success()) {
                         toolObservation.error(new ManualToolObservationError());
                     }
@@ -134,6 +136,7 @@ public class ManualReactExecutor implements AgentExecutor {
                     throw new IllegalStateException(record.errorMessage());
                 }
                 taskLedger.completeStep(turnId, step.code(), record);
+                progress.manualStepCompleted(turnId, step.code(), step.description());
                 executionContext.record(step.code(), record);
                 output.append(formatStepResult(step, record)).append("\n");
                 stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "success");
@@ -141,6 +144,7 @@ public class ManualReactExecutor implements AgentExecutor {
                 stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "error").error(e);
                 log.error("[ManualReact] step {} failed: {}", step.code(), e.getMessage());
                 taskLedger.failStep(turnId, step.code(), e.getMessage());
+                progress.manualStepFailed(turnId, step.code(), "步骤执行失败");
                 if (step.required()) {
                     return new AgentResult(AgentState.ERROR,
                             "Step '" + step.code() + "' failed: " + e.getMessage(), null);
@@ -177,28 +181,24 @@ public class ManualReactExecutor implements AgentExecutor {
             return "图片已生成。";
         }
         if ("analyzeImage".equals(step.toolName())) {
-            return "图片分析完成。";
+            StringBuilder analysis = new StringBuilder("图片分析结果：\n");
+            appendAnalysis(analysis, "主体", record.output().get("subject"));
+            appendAnalysis(analysis, "场景", record.output().get("scene"));
+            appendAnalysis(analysis, "风格", record.output().get("style"));
+            appendAnalysis(analysis, "色彩", record.output().get("colors"));
+            appendAnalysis(analysis, "构图", record.output().get("composition"));
+            appendAnalysis(analysis, "光影", record.output().get("lighting"));
+            appendAnalysis(analysis, "氛围", record.output().get("mood"));
+            appendAnalysis(analysis, "生图 Prompt", record.output().get("imagePrompt"));
+            return analysis.toString().stripTrailing();
         }
         return step.description() + "已完成。";
     }
 
-    private static int resultCount(ToolExecutionRecord record) {
-        Object value = record.output().get("candidateCount");
-        if (!(value instanceof Number)) {
-            value = record.output().get("resultCount");
+    private static void appendAnalysis(StringBuilder output, String label, Object value) {
+        if (value instanceof String text && !text.isBlank()) {
+            output.append(label).append('：').append(text).append('\n');
         }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        return record.resources() != null ? record.resources().size() : 0;
-    }
-
-    private static int referenceCount(ToolExecutionRecord record) {
-        Object value = record.input().get("referencePictureIds");
-        if (value instanceof java.util.Collection<?> collection) {
-            return collection.size();
-        }
-        return 0;
     }
 
     private static String turnIdFrom(Map<String, Object> toolContext) {

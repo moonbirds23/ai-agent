@@ -32,14 +32,10 @@ public class ChatMediaServiceImpl implements ChatMediaService {
     @Override
     public Media createMedia(GalleryPicture savedPicture, String imageBase64, String imageUrl) {
         // 1. Try gallery picture first
-        if (savedPicture != null && savedPicture.url() != null) {
-            try {
+        if (savedPicture != null) {
                 String mime = mimeTypeFromFormat(savedPicture.picFormat());
                 return new Media(MimeTypeUtils.parseMimeType(mime),
-                        new URL(savedPicture.url()).toURI());
-            } catch (Exception e) {
-                log.warn("[ChatMediaService] 图库URL构造失败，降级发送: {}", e.getMessage());
-            }
+                        new ByteArrayResource(galleryService.downloadPicture(savedPicture.id())));
         }
 
         // 2. Try base64

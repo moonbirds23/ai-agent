@@ -7,8 +7,12 @@ public record StreamEventVO(
         String type,
         String chatId,
         String content,
-        Object data
+        Object data,
+        String conversationId,
+        String turnId,
+        String timestamp
 ) {
+    public StreamEventVO(String type,String chatId,String content,Object data){this(type,chatId,content,data,chatId,null,java.time.Instant.now().toString());}
     public static StreamEventVO chatId(String chatId) {
         return new StreamEventVO("chatId", chatId, null, null);
     }

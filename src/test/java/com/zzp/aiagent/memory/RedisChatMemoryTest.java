@@ -152,7 +152,8 @@ class RedisChatMemoryTest {
 
         memory.get("chat-1");
 
-        verify(listOps).range(key, 50L, 99L);
+        verify(historyRepo).findByConversation("chat-1", 50);
+        verify(listOps,never()).range(anyString(),anyLong(),anyLong());
     }
 
     @Test
@@ -164,6 +165,7 @@ class RedisChatMemoryTest {
         String json2 = "{\"role\":\"USER\",\"content\":\"消息2\"}";
         String json3 = "{\"role\":\"ASSISTANT\",\"content\":\"回复\"}";
         when(listOps.range(key, 0L, 2L)).thenReturn(List.of(json1, json2, json3));
+        stubHistory(json1,json2,json3);
 
         List<Message> result = memory.get("chat-1");
 
@@ -227,6 +229,7 @@ class RedisChatMemoryTest {
         String json = "{\"role\":\"USER\",\"content\":\"参考这张图\"," +
                 "\"imageRefs\":[{\"type\":\"TEXT_DESCRIPTION\",\"description\":\"橘猫，暖色调，浅景深\"}]}";
         when(listOps.range(key, 0L, 0L)).thenReturn(List.of(json));
+        stubHistory(json);
 
         List<Message> result = memory.get("chat-1");
 
@@ -244,6 +247,7 @@ class RedisChatMemoryTest {
         when(listOps.size(key)).thenReturn(1L);
         String json = "{\"role\":\"ASSISTANT\",\"content\":\"已生成雪景图\"}";
         when(listOps.range(key, 0L, 0L)).thenReturn(List.of(json));
+        stubHistory(json);
 
         List<Message> result = memory.get("chat-1");
 
@@ -402,7 +406,7 @@ class RedisChatMemoryTest {
         customMemory.get("chat-1");
 
         // 100 条消息，maxMessages=10 → range(90, 99)
-        verify(listOps).range(key, 90L, 99L);
+        verify(historyRepo).findByConversation("chat-1",10);
     }
 
     @Test
@@ -414,7 +418,7 @@ class RedisChatMemoryTest {
         memory.get("chat-1", 20);
 
         // limit = min(20, 50) = 20 → range(80, 99)
-        verify(listOps).range(key, 80L, 99L);
+        verify(historyRepo).findByConversation("chat-1",20);
     }
 
     @Test
@@ -426,7 +430,35 @@ class RedisChatMemoryTest {
         memory.get("chat-1", 1000);
 
         // limit = min(1000, 50) = 50 → range(150, 199)
-        verify(listOps).range(key, 150L, 199L);
+        verify(historyRepo).findByConversation("chat-1",50);
+    }
+
+    private void stubHistory(String... json) {
+        var records=java.util.Arrays.stream(json).map(value -> {
+            try {
+                var r=new ObjectMapper().readValue(value,MessageRecord.class);
+                return new com.zzp.aiagent.model.dto.memory.ChatMessageRecord("chat-1",r.role(),r.content(),r.imageRefs(),null);
+            } catch(Exception e) { throw new IllegalStateException(e); }
+        }).toList();
+        when(historyRepo.findByConversation("chat-1",50)).thenReturn(records);
+    }
+
+    @Test
+    void postgresFailureIsVisibleAndDoesNotWriteRedis() {
+        doThrow(new IllegalStateException("database unavailable")).when(historyRepo).saveBatch(anyList());
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->memory.add("chat-1",List.of(new UserMessage("accepted?"))))
+                .isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(listOps);
+    }
+
+    @Test
+    void redisFailureDoesNotLoseCommittedTurn() {
+        doThrow(new IllegalStateException("cache unavailable")).when(redis).delete(anyString());
+        memory.add("chat-1",List.of(new UserMessage("question"),new AssistantMessage("answer")));
+        var order=inOrder(historyRepo,redis);
+        order.verify(historyRepo).requireActive("chat-1");
+        order.verify(historyRepo).saveBatch(argThat(records -> records.size()==2));
+        order.verify(redis).delete("chat:memory:chat-1");
     }
 
     // ── ChatMemoryProperties 默认值 ────────────────────────────

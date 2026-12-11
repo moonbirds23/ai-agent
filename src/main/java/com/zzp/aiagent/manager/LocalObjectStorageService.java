@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 @Service
-@Profile("!cos")
+@Profile("legacy-gallery & !cos")
 @Slf4j
 public class LocalObjectStorageService implements ObjectStorageService {
 

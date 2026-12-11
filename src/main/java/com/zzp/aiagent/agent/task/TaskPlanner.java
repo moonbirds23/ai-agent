@@ -53,34 +53,52 @@ public class TaskPlanner {
     }
 
     private TaskType classify(String text, String mode, boolean hasImage, boolean hasReferences) {
+        if (ChatRequest.MODE_WEB_IMAGE_SEARCH.equals(mode)) {
+            return TaskType.WEB_IMAGE_SEARCH;
+        }
         if (ChatRequest.MODE_IMAGE_ANALYSIS.equals(mode)) {
-            return hasImage ? TaskType.IMAGE_ANALYSIS : TaskType.NEED_CLARIFICATION;
+            return (hasImage || hasReferences) ? TaskType.IMAGE_ANALYSIS : TaskType.NEED_CLARIFICATION;
         }
         if (ChatRequest.MODE_IMAGE_GENERATION.equals(mode) || Boolean.TRUE.equals(textContainsGeneration(text))) {
-            return (hasImage || hasReferences || containsAny(text, "参考", "类似", "风格", "图库", "搜索"))
+            return (hasImage || hasReferences || requestsGenerationReferenceSearch(text))
                     ? TaskType.CREATIVE_WORKFLOW
                     : TaskType.IMAGE_GENERATION;
         }
         if (hasImage && containsAny(text, "分析", "描述", "看看", "识别", "评价")) {
             return TaskType.IMAGE_ANALYSIS;
         }
+        if (hasReferences && containsAny(text, "分析", "描述", "看看", "识别", "评价")) {
+            return TaskType.IMAGE_ANALYSIS;
+        }
+        if (hasReferences && containsAny(text, "继续修改", "基于这张", "基于这幅", "改为", "添加", "增加", "替换", "换成")) {
+            return TaskType.CREATIVE_WORKFLOW;
+        }
         if (containsAny(text, "下载", "导入", "保存参考", "收集参考")) {
             return TaskType.REFERENCE_COLLECTION;
         }
-        if (containsAny(text, "搜索图片", "找图片", "找图", "pexels", "素材")) {
+        if (containsAny(text, "收藏", "取消收藏", "删除", "重命名", "标签", "分类")) {
+            return TaskType.GALLERY_MANAGEMENT;
+        }
+        // A source named by the user is stronger evidence than generic asset nouns.
+        // Without this guard, phrases such as "在我的图库里找几张照片素材" are
+        // stolen by the broad web-search words below ("照片" / "素材").
+        if (requestsGallerySource(text) && !rejectsGallerySource(text)) {
+            return TaskType.GALLERY_SEARCH;
+        }
+        if (containsAny(text, "搜索图片", "搜索几张", "搜索一些", "搜图", "找图片", "找几张", "找一些", "找图", "图片素材", "照片", "pexels", "素材")) {
             return TaskType.WEB_IMAGE_SEARCH;
         }
         if (containsAny(text, "搜索图库", "图库里", "找一下图库", "参考图")) {
             return TaskType.GALLERY_SEARCH;
-        }
-        if (containsAny(text, "收藏", "取消收藏", "删除", "重命名", "标签", "分类")) {
-            return TaskType.GALLERY_MANAGEMENT;
         }
         if (containsAny(text, "风格模板", "有哪些风格", "模板")) {
             return TaskType.STYLE_DISCOVERY;
         }
         if (containsAny(text, "网页", "搜索一下", "查一下", "联网")) {
             return TaskType.WEB_RESEARCH;
+        }
+        if (!hasImage && !hasReferences && isUnderspecifiedContinuation(text)) {
+            return TaskType.NEED_CLARIFICATION;
         }
         return TaskType.CHAT;
     }
@@ -90,8 +108,7 @@ public class TaskPlanner {
         List<TaskStep> steps = new ArrayList<>();
         switch (type) {
             case CREATIVE_WORKFLOW -> {
-                boolean requestsGallerySearch = containsAny(text,
-                        "图库", "搜索图库", "图库里", "从图库", "参考图", "先找", "查找");
+                boolean requestsGallerySearch = requestsGallerySearchForWorkflow(text);
                 if (hasImage) {
                     steps.add(TaskStep.of("analyze_current_image", "分析当前图片", false, "analyzeImage"));
                 }
@@ -154,6 +171,55 @@ public class TaskPlanner {
                 "不要调用工具", "不要调用任何工具", "不要使用工具",
                 "别调用工具", "跳过工具",
                 "do not call tools", "without tools");
+    }
+
+    private static boolean requestsGenerationReferenceSearch(String text) {
+        String stripped = stripGallerySaveClauses(text);
+        if (rejectsGallerySource(stripped)) {
+            return containsAny(stripped, "参考图", "找参考", "先找", "先搜", "搜索", "查找", "类似");
+        }
+        return containsAny(stripped,
+                "参考图", "找参考", "参考这张", "参考这幅", "类似",
+                "先找", "先搜", "查找", "搜索",
+                "图库里", "从图库", "在图库", "搜索图库");
+    }
+
+    private static boolean requestsGallerySearchForWorkflow(String text) {
+        String stripped = stripGallerySaveClauses(text);
+        if (rejectsGallerySource(stripped)) {
+            return false;
+        }
+        return containsAny(stripped,
+                "图库里", "从图库", "在图库", "搜索图库", "找参考", "参考图", "先找", "查找");
+    }
+
+    private static String stripGallerySaveClauses(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        return text.replaceAll("(?:不要|别|不)?(?:保存|存|入|存入)(?:到|进|至)?(?:本地)?图库", "");
+    }
+
+    private static boolean isUnderspecifiedContinuation(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        return containsAny(text,
+                "继续我上一个任务", "继续上一个任务", "继续刚才的任务", "继续之前的任务",
+                "接着上一个", "继续上一个", "继续刚才", "接着做", "继续上次");
+    }
+
+    private static boolean requestsGallerySource(String text) {
+        return containsAny(text,
+                "图库", "本地图库", "本地图片", "本地照片", "我的图片", "我的照片",
+                "已上传", "上传过的", "我保存的", "我的素材");
+    }
+
+    private static boolean rejectsGallerySource(String text) {
+        return containsAny(text,
+                "不要从图库", "别从图库", "不从图库", "不要在图库", "别在图库", "不在图库",
+                "不是图库", "图库不要", "不看图库", "排除图库", "不要本地", "别用本地", "不用本地", "不搜本地",
+                "不要我的图片", "别用我的图片", "不用我的图片");
     }
 
     private static boolean containsAny(String text, String... needles) {

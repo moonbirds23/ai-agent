@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @Profile("!test")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "app.ai.startup-probe-enabled", havingValue = "true")
 public class SpringAiAiInvoke implements CommandLineRunner {
 
     @Resource

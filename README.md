@@ -6,42 +6,13 @@
   <img src="https://img.shields.io/badge/Spring%20AI-1.0.0-blue?logo=spring" alt="Spring AI 1.0">
   <img src="https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql" alt="PG 16">
   <img src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis" alt="Redis 7">
+  <img src="https://img.shields.io/badge/tests-254%20passed-success" alt="254 tests">
   <img src="https://img.shields.io/badge/MCP-1.0.0-purple?logo=anthropic" alt="MCP">
   <a href="https://github.com/moonbirds23/ai-agent/actions"><img src="https://github.com/moonbirds23/ai-agent/actions/workflows/build.yml/badge.svg" alt="Build"></a>
 </p>
 
 **基于 Spring AI 的多模态 AI Agent，实现对话式图片生成、图库管理与检索增强。** 全链路接入智谱 GLM 大模型（GLM-4-Flash / GLM-4.5V / CogView-4 / Embedding-2），支持流式 SSE 响应、LLM 驱动的任务规划与 WorkflowEngine 工作流引擎、三层 RAG 检索增强、MCP 工具协议、PGVector 语义检索及 RAG 评测体系。
 
-## 文档导航
-
-- [系统架构](docs/architecture/README.md)
-- [运行与评测指南](docs/guides/README.md)
-- [架构决策](docs/decisions/README.md)
-- [工程实现笔记](docs/engineering-notes/README.md)
-
-## 真实 Agent Trace 案例
-
-本项目提供三条经过本地真实运行验证的 Trace：
-
-| 案例 | 证明什么 | 实测结果 |
-|---|---|---|
-| **RAG 雪景生图** | 检索结果真实进入生成工具并通过后端验收 | 39 候选 → 5 参考 → 1 张图片 |
-| **MCP 超时失败** | 有限重试、禁止虚假成功、失败结果不写记忆 | 2 次超时 → 验收失败 → Memory=false |
-| MCP 跨进程搜索 | Tool Call → MCP Server → Pexels，使用 Span Link 表达跨 Trace 因果关系 | 3 个真实候选，详情页高级案例 |
-
-[查看完整可观测性架构、代表性 Trace、性能拆分与能力边界](docs/observability/agent-tracing.md)
-
-**成功链路：RAG 命中后生图**
-
-![RAG 命中后生图 Trace](docs/assets/observability/trace-a-overview.png)
-
-**失败链路：MCP 超时后拒绝伪造结果**
-
-![MCP 超时与验收失败 Trace](docs/assets/observability/trace-c-overview.png)
-
-> MCP SSE 在当前 Spring AI 1.0.0 / MCP SDK 0.10.0 下不能可靠逐调用传播
-> W3C Trace Context。项目使用真实 Span Link 表达跨 Trace 因果关系，并记录
-> `agent.mcp.trace_context_propagated=false`，没有用业务 ID 冒充父子链。
 
 ---
 
@@ -88,7 +59,7 @@
 | 层次 | 机制 | 技术实现 |
 |------|------|----------|
 | **Layer 1** | 用户显式选择参考图（≤3 张） | `ExplicitReferenceResolver` — 图库元数据 + AI 画像 |
-| **Layer 2** | 自动混合检索 | Query 改写 → PGVector 语义检索 + 关键词匹配 + 元数据加权 → 重排序 → 上下文压缩 |
+| **Layer 2** | 自动混合检索 | Query 改写（含否定约束提取）→ PGVector 语义 + 关键词/2-gram 双路 RRF（k=60）融合 → 多信号校准重排 + 排除项过滤 → 上下文压缩 |
 | **Layer 3** | 风格模板兜底 | 10 套预设模板关键词自动匹配 |
 
 ### RAG 评测体系
@@ -151,7 +122,8 @@ IMAGE_RETRIEVAL_MODE=mcp mvn spring-boot:run -Dspring-boot.run.profiles=local
 
 - **存储**：PostgreSQL（元数据） + 本地文件系统 / COS（图片文件）
 - **向量**：PGVector，Embedding-2 模型，1024 维，IVFFlat 索引
-- **AI 画像**：GLM-4.5V 视觉模型分析 → `PictureAiProfile`（主题/风格/色彩/构图/光影/氛围）
+- **AI 画像**：GLM-4.5V 视觉模型分析 → `PictureAiProfile`（主题/风格/色彩/构图/光影/氛围），推理 I/O 已剥离数据库长事务
+- **跨服务异步索引（RabbitMQ + Outbox 消费）**：消费 `Picture-Backend` 经 Outbox 发布的 `picture.uploaded` / `updated` / `visibility.changed` / `deleted` 事件；经无用户 Token 依赖的系统内部通道 `/internal/v1/system/pictures/{id}/**` 拉取内容；基于 `ai.mq_consumed_event`（V5）去重与 `source_version` 防乱序，结合 Redis 视觉限流、手动 ACK、`5s → 30s → DLQ` 重试与 OpenTelemetry **Span Link** 保障最终一致性与孤儿向量清理
 - **去重**：SHA-256 哈希（上传/导入前自动检查）
 - **缓存图库**：对话图片自动以 CACHE 位置入库，定时清理
 
@@ -178,7 +150,7 @@ IMAGE_RETRIEVAL_MODE=mcp mvn spring-boot:run -Dspring-boot.run.profiles=local
 - **速率限制**：`RedisRateLimiter` — Lua 脚本滑动窗口，分布式部署共享计数
 - **XSS 防护**：前端 `escHtml()` / `escAttr()` / `jsString()` 三层转义
 
-### 工程化保障
+### 生产就绪
 
 - **健康探针**：Spring Boot Actuator + liveness/readiness probes
 - **优雅关闭**：`server.shutdown: graceful` + 30s 等待 SSE 完成

@@ -51,7 +51,7 @@ public class RedisChatMemory implements ChatMemory {
 
     private static final String KEY_PREFIX = "chat:memory:";
     private static final TypeReference<List<MessageRecord>> LIST_TYPE = new TypeReference<>() {};
-    private static final Pattern GALLERY_URL_PATTERN = Pattern.compile("/gallery/files/(\\d+)");
+    private static final Pattern GALLERY_URL_PATTERN = Pattern.compile("(?:/gallery/files/|/api/v1/pictures/)(\\d+)");
 
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
@@ -94,23 +94,19 @@ public class RedisChatMemory implements ChatMemory {
     }
 
     public List<Message> get(String conversationId, int lastN) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
         int limit = Math.min(lastN, maxMessages);
         String key = key(conversationId);
 
-        // 1. Redis 优先
-        List<MessageRecord> records = readFromRedis(key, limit);
-        if (!records.isEmpty()) {
-            return toMessages(records);
-        }
-
-        // 2. PG 回源
+        // PG is authoritative; never accept an unversioned cache as proof of history.
         List<ChatMessageRecord> pgRecords = historyRepo.findByConversation(conversationId, limit);
         if (!pgRecords.isEmpty()) {
             List<MessageRecord> restored = pgRecords.stream()
                     .map(ChatMessageRecord::toMessageRecord)
                     .filter(Objects::nonNull)
                     .toList();
-            writeToRedis(key, restored);
+            refreshCache(key, restored);
             return toMessages(restored);
         }
 
@@ -121,6 +117,8 @@ public class RedisChatMemory implements ChatMemory {
 
     @Override
     public void add(String conversationId, List<Message> messages) {
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
         if (messages == null || messages.isEmpty()) {
             return;
         }
@@ -139,43 +137,31 @@ public class RedisChatMemory implements ChatMemory {
 
         String key = key(conversationId);
 
-        // 2. 同步写 Redis（必须成功），用锁保证同一会话的 push+trim 原子性
-        synchronized (key.intern()) {
-            writeToRedis(key, records);
-            redis.opsForList().trim(key, -maxMessages, -1);
-        }
-
-        // 3. 异步写 PostgreSQL（失败不阻塞）
-        CompletableFuture.runAsync(() -> {
-            try {
-                writeToPostgres(conversationId, records);
-            } catch (Exception e) {
-                log.warn("[RedisChatMemory] PG写入失败 conv={}: {}", conversationId, e.getMessage());
-            }
-        }, executor);
+        // Return only after the complete trusted write has committed. No token-dependent queue.
+        writeToPostgres(conversationId, records);
+        if(com.zzp.aiagent.conversation.TurnExecutionContext.get()==null)refreshCache(key, records);
     }
 
     // ── clear ─────────────────────────────────────────────
 
     @Override
     public void clear(String conversationId) {
-        redis.delete(key(conversationId));
-        try {
-            historyRepo.deleteByConversation(conversationId);
-        } catch (Exception e) {
-            log.warn("[RedisChatMemory] PG删除失败 conv={}: {}", conversationId, e.getMessage());
-        }
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.deleteByConversation(conversationId);
+        try { redis.delete(key(conversationId)); }
+        catch (RuntimeException unavailable) { log.warn("[RedisChatMemory] cache invalidation unavailable"); }
         log.debug("[RedisChatMemory] clear conversationId={}", conversationId);
     }
 
     // ── count ───────────────────────────────────────────────
 
     /**
-     * 返回会话在 Redis List 中的消息数量（同步，无 PG 回退）。
+     * Count committed messages, independently of cache availability.
      */
     public int count(String conversationId) {
-        Long size = redis.opsForList().size(key(conversationId));
-        return size != null ? size.intValue() : 0;
+        com.zzp.aiagent.security.UserExecutionContext.requireConversation(conversationId);
+        historyRepo.requireActive(conversationId);
+        return historyRepo.countByConversation(conversationId);
     }
 
     // ── Redis 读写 ─────────────────────────────────────────
@@ -191,31 +177,20 @@ public class RedisChatMemory implements ChatMemory {
         redis.expire(key, ttl);
     }
 
-    private List<MessageRecord> readFromRedis(String key, int lastN) {
-        Long len = redis.opsForList().size(key);
-        if (len == null || len <= 0) {
-            return Collections.emptyList();
-        }
-        long start = Math.max(0, len - lastN);
-        List<String> jsonList = redis.opsForList().range(key, start, len - 1);
-        if (jsonList == null || jsonList.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return jsonList.stream()
-                .map(json -> {
-                    try { return mapper.readValue(json, MessageRecord.class); }
-                    catch (Exception e) { throw new RuntimeException("反序列化 MessageRecord 失败", e); }
-                })
-                .toList();
-    }
-
     // ── PG 写入 ────────────────────────────────────────────
 
     private void writeToPostgres(String conversationId, List<MessageRecord> records) {
-        for (MessageRecord r : records) {
-            historyRepo.save(new ChatMessageRecord(
+        historyRepo.saveBatch(records.stream().map(r -> new ChatMessageRecord(
                     conversationId, r.role(), r.content(),
-                    r.imageRefs(), Map.of()));
+                    r.imageRefs(), Map.of())).toList());
+    }
+
+    private void refreshCache(String key, List<MessageRecord> records) {
+        try {
+            redis.delete(key);
+            writeToRedis(key, records);
+        } catch (RuntimeException unavailable) {
+            log.warn("[RedisChatMemory] cache rebuild unavailable");
         }
     }
 
@@ -423,11 +398,10 @@ public class RedisChatMemory implements ChatMemory {
     private Media rebuildGalleryMedia(Long pictureId) {
         try {
             GalleryService gs = galleryServiceProvider.getIfAvailable();
-            ObjectStorageService ss = storageServiceProvider.getIfAvailable();
-            if (gs == null || ss == null) return null;
+            if (gs == null) return null;
 
             GalleryPicture picture = gs.getById(pictureId);
-            byte[] bytes = ss.download(picture.storageKey());
+            byte[] bytes = gs.downloadPicture(pictureId);
 
             String ext = picture.picFormat() != null ? picture.picFormat() : "png";
             return new Media(MimeTypeUtils.parseMimeType("image/" + ext),

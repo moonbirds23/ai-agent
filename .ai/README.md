@@ -20,6 +20,10 @@
 
 - 当前无活跃计划。
 
+### 最近交付
+
+- [双项目联合上线阶段 D 执行结果](handoffs/2026-09-04-stage-d-execution.md)
+
 ### Backlog
 
 - [Jina CLIP v2 接入](plans/backlog/jina-clip-integration-plan.md)
@@ -34,7 +38,7 @@
 - `requirements/`：目标已提出，但范围或方案尚未确认
 - `plans/active/`：已经确认、允许执行的任务书
 - `plans/backlog/`：暂不执行的候选方案
-- `handoffs/`：Codex 规划与 Claude Code 执行结果
+- `handoffs/`：Codex 的规划、执行、验证结果及必要的交接记录
 - `issues/`：经确认仍存在的问题
 - `generated/`：可从代码重新生成的索引
 - `archive/`：已完成、已过时或仅供追溯的资料

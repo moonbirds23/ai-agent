@@ -1,0 +1,157 @@
+{
+  "datasetVersion" : "agent-eval-v1",
+  "totalCases" : 24,
+  "passedCases" : 19,
+  "failedCases" : 5,
+  "failuresByGroup" : {
+    "observability_and_privacy" : 1,
+    "multi_turn_memory" : 1,
+    "clarification_and_forbidden" : 2,
+    "failure_and_recovery" : 1
+  },
+  "results" : [ {
+    "caseId" : "AE-SINGLE-001",
+    "group" : "single_capability",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-WORKFLOW-001",
+    "group" : "composed_workflow",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-CLARIFY-001",
+    "group" : "clarification_and_forbidden",
+    "priority" : "P0",
+    "passed" : false,
+    "violations" : [ "task_type expected=NEED_CLARIFICATION actual=CHAT", "status expected=NEED_MORE_INFO actual=SUCCESS", "recovery_type expected=ASK_USER actual=NONE", "required_span_missing=agent.recovery" ]
+  }, {
+    "caseId" : "AE-RECOVERY-001",
+    "group" : "failure_and_recovery",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-MEMORY-001",
+    "group" : "multi_turn_memory",
+    "priority" : "P0",
+    "passed" : false,
+    "violations" : [ "task_type expected=IMAGE_GENERATION actual=CREATIVE_WORKFLOW", "status expected=SUCCESS actual=PARTIAL_SUCCESS" ]
+  }, {
+    "caseId" : "AE-OBS-001",
+    "group" : "observability_and_privacy",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-SINGLE-002",
+    "group" : "single_capability",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-SINGLE-003",
+    "group" : "single_capability",
+    "priority" : "P1",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-SINGLE-004",
+    "group" : "single_capability",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-WORKFLOW-002",
+    "group" : "composed_workflow",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-WORKFLOW-003",
+    "group" : "composed_workflow",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-WORKFLOW-004",
+    "group" : "composed_workflow",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-CLARIFY-002",
+    "group" : "clarification_and_forbidden",
+    "priority" : "P0",
+    "passed" : false,
+    "violations" : [ "task_type expected=IMAGE_GENERATION actual=CREATIVE_WORKFLOW", "forbidden_tool_used=searchGallery", "status expected=SUCCESS actual=FAILED", "recovery_type expected=NONE actual=RETURN_PARTIAL" ]
+  }, {
+    "caseId" : "AE-CLARIFY-003",
+    "group" : "clarification_and_forbidden",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-CLARIFY-004",
+    "group" : "clarification_and_forbidden",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-RECOVERY-002",
+    "group" : "failure_and_recovery",
+    "priority" : "P1",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-RECOVERY-003",
+    "group" : "failure_and_recovery",
+    "priority" : "P1",
+    "passed" : false,
+    "violations" : [ "recovery_type expected=RETRY_TOOL actual=RETURN_PARTIAL", "recovery_tool expected=generateImage actual=null" ]
+  }, {
+    "caseId" : "AE-RECOVERY-004",
+    "group" : "failure_and_recovery",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-MEMORY-002",
+    "group" : "multi_turn_memory",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-MEMORY-003",
+    "group" : "multi_turn_memory",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-MEMORY-004",
+    "group" : "multi_turn_memory",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-OBS-002",
+    "group" : "observability_and_privacy",
+    "priority" : "P0",
+    "passed" : false,
+    "violations" : [ "recovery_type expected=RETRY_TOOL actual=RETURN_PARTIAL", "recovery_tool expected=generateImage actual=null" ]
+  }, {
+    "caseId" : "AE-OBS-003",
+    "group" : "observability_and_privacy",
+    "priority" : "P1",
+    "passed" : true,
+    "violations" : [ ]
+  }, {
+    "caseId" : "AE-OBS-004",
+    "group" : "observability_and_privacy",
+    "priority" : "P0",
+    "passed" : true,
+    "violations" : [ ]
+  } ]
+}

@@ -2,15 +2,13 @@ package com.zzp.aiagent.tool;
 
 import com.zzp.aiagent.agent.task.TaskLedger;
 import com.zzp.aiagent.agent.task.ToolExecutionRecord;
-import com.zzp.aiagent.domain.gallery.GalleryUploadRequest;
+import com.zzp.aiagent.core.ExternalImageService;
 import com.zzp.aiagent.domain.pexels.PexelsPhotoService;
 import com.zzp.aiagent.integration.mcp.ImageRetrievalGateway;
 import com.zzp.aiagent.integration.mcp.McpIntegrationProperties;
 import com.zzp.aiagent.model.entity.GalleryPicture;
-import com.zzp.aiagent.model.enums.StorageLocation;
 import com.zzp.aiagent.model.vo.ImageCandidateVO;
 import com.zzp.aiagent.model.vo.ImageCandidatesEventVO;
-import com.zzp.aiagent.service.GalleryService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
@@ -19,7 +17,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -39,20 +36,20 @@ public class PexelsSearchTools {
     private static final String SOURCE_PEXELS = "pexels";
 
     private final PexelsPhotoService pexelsPhotoService;
-    private final GalleryService galleryService;
+    private final ExternalImageService externalImages;
     private final ToolProgressContext progressContext;
     private final TaskLedger taskLedger;
     private final ImageRetrievalGateway imageRetrievalGateway;
     private final McpIntegrationProperties mcpProperties;
 
     public PexelsSearchTools(PexelsPhotoService pexelsPhotoService,
-                             GalleryService galleryService,
+                             ExternalImageService externalImages,
                              ToolProgressContext progressContext,
                              TaskLedger taskLedger,
                              ImageRetrievalGateway imageRetrievalGateway,
                              McpIntegrationProperties mcpProperties) {
         this.pexelsPhotoService = pexelsPhotoService;
-        this.galleryService = galleryService;
+        this.externalImages = externalImages;
         this.progressContext = progressContext;
         this.taskLedger = taskLedger;
         this.imageRetrievalGateway = imageRetrievalGateway;
@@ -207,12 +204,10 @@ public class PexelsSearchTools {
 
     // ── 搜索 + 下载入库 ──────────────────────────────────────────────
 
-    @Tool(name = "pexelsSearchAndImport",
-          description = """
-                  Search Pexels and automatically download matching photos into \
-                  the gallery. Use when the user explicitly wants to collect or save \
-                  reference images from Pexels. Downloaded images are saved to MAIN \
-                  storage (permanent). For browsing without saving, use pexelsSearchPhotos.""")
+    /*
+     * Intentionally not exposed as an AI @Tool.
+     * Pexels search only displays candidates; importing requires an explicit UI confirmation.
+     */
     public String pexelsSearchAndImport(
             @ToolParam(required = true,
                        description = "Search query, e.g. 'cyberpunk city concept art', 'minimalist interior design'")
@@ -268,16 +263,11 @@ public class PexelsSearchTools {
                 try {
                     progressContext.progress(toolContext,
                             "正在下载第 " + (saved.size() + 1) + "/" + n + " 张图片");
-                    String downloadUrl = pickDownloadUrl(photo);
-                    byte[] bytes = pexelsPhotoService.downloadPhoto(downloadUrl);
-                    String base64 = Base64.getEncoder().encodeToString(bytes);
                     String alt = stringVal(photo, "alt");
                     String picName = sanitizeName(alt);
-                    String photoUrl = stringVal(photo, "url");
-                    GalleryUploadRequest uploadReq = new GalleryUploadRequest(
-                            base64, picName, photoUrl,
-                            SOURCE_PEXELS, List.of(query), null, StorageLocation.MAIN);
-                    GalleryPicture savedPic = galleryService.upload(uploadReq);
+                    long assetId=longVal(photo,"id");
+                    GalleryPicture savedPic = externalImages.importAsset("PEXELS",assetId,picName,
+                            turnId+":pexels:"+assetId);
                     saved.add("[ID:" + savedPic.id() + "] " + savedPic.name());
                     progressContext.progress(toolContext,
                             "已保存第 " + saved.size() + " 张图片到图库 [ID:" + savedPic.id() + "]");
@@ -413,16 +403,8 @@ public class PexelsSearchTools {
     }
 
     private static ImageCandidateVO toCandidateVO(Map<String, Object> photo) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> src = (Map<String, Object>) photo.get("src");
-        String displayUrl;
-        if (src != null) {
-            String medium = stringVal(src, "medium");
-            String large = stringVal(src, "large");
-            displayUrl = !medium.isBlank() ? medium : large;
-        } else {
-            displayUrl = "";
-        }
+        long assetId=longVal(photo,"id");
+        String displayUrl="/api/v1/ai/external-images/PEXELS/"+assetId+"/content";
         String alt = stringVal(photo, "alt");
         String photographer = stringVal(photo, "photographer");
         return new ImageCandidateVO(
@@ -430,7 +412,9 @@ public class PexelsSearchTools {
                 displayUrl,
                 stringVal(photo, "url"),
                 "pexels",
-                1.0
+                1.0,
+                "PEXELS",
+                assetId
         );
     }
 

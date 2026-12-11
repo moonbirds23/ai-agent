@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @Profile("!test")
 @RestController
-@RequestMapping("/profile")
+@RequestMapping("/api/v1/ai/pictures")
 @RequiredArgsConstructor
 @Tag(name = "图片AI画像")
 public class ProfileController {
@@ -27,7 +27,7 @@ public class ProfileController {
         return ResultUtils.success(profileService.analyze(pictureId));
     }
 
-    @GetMapping("/{pictureId}")
+    @GetMapping("/{pictureId}/profile")
     public BaseResponse<PictureAiProfile> getByPictureId(@PathVariable Long pictureId) {
         return ResultUtils.success(profileService.getByPictureId(pictureId));
     }
