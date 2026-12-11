@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.zzp.aiagent.domain.rag.RagCandidate;
 import com.zzp.aiagent.domain.rag.RagSearchCriteria;
 import com.zzp.aiagent.service.HybridGalleryRetriever;
+import com.zzp.aiagent.service.RagReranker;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -31,6 +32,9 @@ class RagEvaluationIT {
 
     @Autowired(required = false)
     private HybridGalleryRetriever retriever;
+
+    @Autowired(required = false)
+    private RagReranker reranker;
 
     private final ObjectMapper mapper = new ObjectMapper()
             .enable(SerializationFeature.INDENT_OUTPUT);
@@ -65,6 +69,9 @@ class RagEvaluationIT {
             try {
                 RagSearchCriteria criteria = c.fixedCriteria();
                 List<RagCandidate> candidates = retriever.retrieve(criteria);
+                List<RagCandidate> selected = reranker != null
+                        ? reranker.rerank(candidates, criteria)
+                        : candidates;
 
                 long latency = System.currentTimeMillis() - start;
                 totalLatency += latency;
@@ -72,9 +79,12 @@ class RagEvaluationIT {
                 List<Long> candidateIds = candidates.stream()
                         .map(r -> r.picture().id())
                         .toList();
+                List<Long> selectedIds = selected.stream()
+                        .map(r -> r.picture().id())
+                        .toList();
                 results.add(new RagEvalCaseResult(
                         c.caseId(), c.group(), c.query(), c.expectedEmpty(),
-                        candidateIds, candidateIds,
+                        candidateIds, selectedIds,
                         c.relevantPictures(), c.mustNotReturn(),
                         true, null));
 

@@ -48,8 +48,9 @@ public class LlmTaskPlanner {
 
     public PlanningResult planWithMetadata(ChatRequest request, String turnId) {
         TaskPlan fallback = ruleBasedPlanner.plan(request, turnId);
-        if (fallback.taskType() == TaskType.CHAT
-                || fallback.taskType() == TaskType.NEED_CLARIFICATION) {
+        if (isFastPathDeterministic(request, fallback)) {
+            log.debug("[LlmTaskPlanner] Fast-path rule plan taskType={} mode={}",
+                    fallback.taskType(), request != null ? request.mode() : null);
             return new PlanningResult(fallback, PlanSource.RULE, false, false);
         }
 
@@ -81,6 +82,40 @@ public class LlmTaskPlanner {
         log.warn("[LlmTaskPlanner] Repair failed, returning original plan with validation errors: {}",
                 validation.errors());
         return new PlanningResult(fallback, PlanSource.RULE_FALLBACK, true, true);
+    }
+
+    /**
+     * Skips redundant LLM planner round-trips (~2–4s) for unambiguous single-intent requests:
+     * <ul>
+     *   <li>{@code CHAT} / {@code NEED_CLARIFICATION} / {@code STYLE_DISCOVERY}</li>
+     *   <li>Explicitly pinned mode ({@code image_generation}, {@code web_image_search}, {@code image_analysis})
+     *       when rule planning already resolved a deterministic single-tool plan.</li>
+     * </ul>
+     * Multi-step workflows ({@code CREATIVE_WORKFLOW}) and ambiguous {@code auto} turns continue
+     * through LLM planning + validation + repair.
+     */
+    private static boolean isFastPathDeterministic(ChatRequest request, TaskPlan fallback) {
+        if (fallback == null) {
+            return false;
+        }
+        TaskType type = fallback.taskType();
+        if (type == TaskType.CHAT
+                || type == TaskType.NEED_CLARIFICATION
+                || type == TaskType.STYLE_DISCOVERY) {
+            return true;
+        }
+        String mode = request != null && request.mode() != null
+                ? request.mode().trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (ChatRequest.MODE_IMAGE_GENERATION.equals(mode) && type == TaskType.IMAGE_GENERATION) {
+            return true;
+        }
+        if (ChatRequest.MODE_WEB_IMAGE_SEARCH.equals(mode) && type == TaskType.WEB_IMAGE_SEARCH) {
+            return true;
+        }
+        if (ChatRequest.MODE_IMAGE_ANALYSIS.equals(mode) && type == TaskType.IMAGE_ANALYSIS) {
+            return true;
+        }
+        return false;
     }
 
     private static String buildPlannerInput(ChatRequest request) {

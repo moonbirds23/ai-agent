@@ -200,6 +200,14 @@ public class PictureAiProfileServiceImpl implements PictureAiProfileService {
     }
 
     @Override
+    public List<PictureAiProfile> listByAuthorizedPictures(List<GalleryPicture> authorizedPictures) {
+        if (authorizedPictures == null || authorizedPictures.isEmpty()) {
+            return List.of();
+        }
+        return repository.findByAuthorizedPictures(authorizedPictures);
+    }
+
+    @Override
     public void index(Long pictureId) {
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0,
                 ErrorCode.PARAMS_ERROR, "图片ID不合法");

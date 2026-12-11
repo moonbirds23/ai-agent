@@ -90,15 +90,39 @@ public class PostgresPictureAiProfileRepository implements PictureAiProfileRepos
     @Override
     public List<PictureAiProfile> findByPictureIds(List<Long> pictureIds) {
         if (pictureIds == null || pictureIds.isEmpty()) return Collections.emptyList();
-        var allowed=core.authorize(pictureIds);
-        if(allowed.isEmpty())return List.of();
-        var versions=allowed.stream().collect(java.util.stream.Collectors.toMap(com.zzp.aiagent.model.entity.GalleryPicture::id,p->p.resourceVersion()));
-        var ids=allowed.stream().map(com.zzp.aiagent.model.entity.GalleryPicture::id).toList();
-        // Join each fresh version in SQL so stale derived content never reaches callers.
-        var results=new java.util.ArrayList<PictureAiProfile>();
-        for(Long id:ids)results.addAll(jdbc.query("SELECT * FROM ai.picture_ai_profile WHERE picture_id=:id AND source_version=:version",
-                new MapSqlParameterSource("id",id).addValue("version",versions.get(id)),ROW_MAPPER));
-        return results;
+        var allowed = core.authorize(pictureIds);
+        return findByAuthorizedPictures(allowed);
+    }
+
+    @Override
+    public List<PictureAiProfile> findByAuthorizedPictures(List<com.zzp.aiagent.model.entity.GalleryPicture> allowed) {
+        if (allowed == null || allowed.isEmpty()) return List.of();
+        java.util.Map<Long, String> versions = new java.util.LinkedHashMap<>();
+        for (var pic : allowed) {
+            if (pic != null && pic.id() != null) {
+                versions.put(pic.id(), pic.resourceVersion());
+            }
+        }
+        if (versions.isEmpty()) return List.of();
+
+        // Single batched SQL query instead of N+1 loop; filter source_version in-memory
+        // against the fresh authorized versions map so stale derived rows never leak.
+        List<Long> ids = new java.util.ArrayList<>(versions.keySet());
+        var params = new MapSqlParameterSource("ids", ids);
+        var rows = jdbc.query(
+                "SELECT picture_id, subject, scene, style, colors, composition, lighting, mood, "
+                        + "image_prompt, index_text, vector_status, analyzed_at, source_version "
+                        + "FROM ai.picture_ai_profile WHERE picture_id IN (:ids)",
+                params,
+                (rs, rowNum) -> {
+                    String expectedVersion = versions.get(rs.getLong("picture_id"));
+                    String actualVersion = rs.getString("source_version");
+                    if (expectedVersion != null && !expectedVersion.equals(actualVersion)) {
+                        return null;
+                    }
+                    return ROW_MAPPER.mapRow(rs, rowNum);
+                });
+        return rows.stream().filter(java.util.Objects::nonNull).toList();
     }
 
     @Override

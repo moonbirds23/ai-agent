@@ -230,7 +230,8 @@ public class RagServiceImpl implements RagService {
                 effectiveMode,
                 ragProperties.topK() * 4,  // oversample for rerank
                 ragProperties.topK(),
-                ragProperties.minScore());
+                ragProperties.minScore(),
+                rewrite.excludeTerms());
         ctx.putTrace("criteria", criteria);
 
         // Phase 2: Hybrid Retrieval
@@ -246,10 +247,13 @@ public class RagServiceImpl implements RagService {
         if (candidates.isEmpty()) {
             retrievalPath = "EMPTY";
         } else {
-            boolean hasVector = candidates.stream().anyMatch(c -> c.vectorScore() > 0);
+            boolean hasHybrid = candidates.stream()
+                    .anyMatch(c -> c.reasons() != null && c.reasons().contains("HYBRID_RRF"));
             boolean hasKeywordFallback = candidates.stream()
-                    .anyMatch(c -> c.reasons().contains("关键词回退"));
-            if (hasKeywordFallback) {
+                    .anyMatch(c -> c.reasons() != null && c.reasons().contains("关键词回退"));
+            if (hasHybrid) {
+                retrievalPath = "HYBRID_RRF";
+            } else if (hasKeywordFallback) {
                 retrievalPath = "KEYWORD_FALLBACK";
             } else {
                 retrievalPath = "VECTOR";

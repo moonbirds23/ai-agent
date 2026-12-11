@@ -54,6 +54,7 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.contextpropagation.ObservationThreadLocalAccessor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
@@ -195,12 +196,13 @@ public class ChatServiceImpl implements ChatService {
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        String effectiveImageBase64 = resolveAnalysisImageBase64(request);
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request, plan);
         currentImageContext.bind(turnId, effectiveImageBase64);
 
         try {
             String rawUserText = request.message() != null ? request.message() : "";
-            String executionContext = buildExecutionContext(request, plan, chatId);
+            PreparedTurnContext prepared = prepareTurnContext(request, plan, chatId);
+            String executionContext = prepared.executionContext();
             // The text model plans tool calls only. Vision analysis receives image bytes from
             // CurrentImageContext, while generation consumes RAG text; attaching media here
             // makes the text-only model reject otherwise valid generation requests.
@@ -209,7 +211,7 @@ public class ChatServiceImpl implements ChatService {
             ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
             ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
             AgentInput input = AgentInput.of(rawUserText, executionContext,
-                    memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
+                    prepared.memoryMessages(), media, ctx, chatId, plan);
 
             AgentResult result = workflowEngine.execute(input, plan);
             if (result.isError()) {
@@ -286,18 +288,19 @@ public class ChatServiceImpl implements ChatService {
         TaskPlan plan = workflowEngine.plan(request, chatId, turnId);
         turn.lowCardinality(AgentObservationKeys.Low.TASK_TYPE,
                 plan.taskType().name().toLowerCase(java.util.Locale.ROOT));
-        String effectiveImageBase64 = resolveAnalysisImageBase64(request);
+        String effectiveImageBase64 = resolveAnalysisImageBase64(request, plan);
         currentImageContext.bind(turnId, effectiveImageBase64);
 
         String rawUserText = request.message() != null ? request.message() : "";
-        String executionContext = buildExecutionContext(request, plan, chatId);
+        PreparedTurnContext prepared = prepareTurnContext(request, plan, chatId);
+        String executionContext = prepared.executionContext();
         // See the non-streaming path: keep binary image input out of the text planner call.
         Media media = null;
         Map<String, Object> ctx = toolContext(chatId, turnId, request);
         ctx.put("imageBase64", effectiveImageBase64 != null ? effectiveImageBase64 : "");
         ctx.put("imageUrl", request.imageUrl() != null ? request.imageUrl() : "");
         AgentInput input = AgentInput.of(rawUserText, executionContext,
-                memoryContextBuilder.build(chatId), media, ctx, chatId, plan);
+                prepared.memoryMessages(), media, ctx, chatId, plan);
         AgentExecutor executor = workflowEngine.selectExecutor(plan);
 
         StringBuilder accumulator = new StringBuilder();
@@ -403,21 +406,37 @@ public class ChatServiceImpl implements ChatService {
             accumulator.append(content);
 
             List<StreamEventVO> events = new java.util.ArrayList<>();
-            for (var step : plan.steps()) {
-                if (step.toolName() == null) continue;
-                StepStatus status = taskLedger.getStepStatus(turnId, step.code());
-                events.add(StreamEventVO.taskStepStarted(chatId, step.code(), step.description()));
-                if (status == StepStatus.SUCCESS) {
-                    events.add(StreamEventVO.taskStepCompleted(chatId, step.code(), step.description()));
-                } else if (status == StepStatus.FAILED) {
-                    events.add(StreamEventVO.taskStepFailed(chatId, step.code(), "步骤执行失败"));
-                }
-            }
             if (!content.isBlank()) {
                 events.add(StreamEventVO.token(content));
             }
             return Flux.fromIterable(events);
-        });
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    private record PreparedTurnContext(String executionContext, List<org.springframework.ai.chat.messages.Message> memoryMessages) {}
+
+    /**
+     * Prepares RAG execution context and conversation memory in parallel via context-propagating
+     * virtual threads when generation RAG is active, overlapping network/DB latencies without
+     * losing OpenTelemetry trace spans or user identity.
+     */
+    private PreparedTurnContext prepareTurnContext(ChatRequest request, TaskPlan plan, String chatId) {
+        if (!usesGenerationRag(plan)) {
+            return new PreparedTurnContext(
+                    buildExecutionContext(request, plan, chatId),
+                    memoryContextBuilder.build(chatId));
+        }
+        var memoryFuture = com.zzp.aiagent.observability.ContextPropagatingExecutor.supplyAsync(
+                () -> memoryContextBuilder.build(chatId));
+        String executionContext = buildExecutionContext(request, plan, chatId);
+        List<org.springframework.ai.chat.messages.Message> memoryMessages;
+        try {
+            memoryMessages = memoryFuture.join();
+        } catch (RuntimeException e) {
+            log.warn("[ChatService] 并行加载会话记忆失败，降级为同步读取: {}", e.getMessage());
+            memoryMessages = memoryContextBuilder.build(chatId);
+        }
+        return new PreparedTurnContext(executionContext, memoryMessages);
     }
 
     private String buildExecutionContext(ChatRequest request, TaskPlan plan, String chatId) {
@@ -861,10 +880,15 @@ public class ChatServiceImpl implements ChatService {
         return sb.toString().trim();
     }
 
-    /** Turns the first authorized gallery reference into vision input when no local image was uploaded. */
-    private String resolveAnalysisImageBase64(ChatRequest request) {
+    /**
+     * Turns the first authorized gallery reference into vision input ONLY when the planned turn
+     * actually requires image vision analysis, avoiding unnecessary COS/core downloads and Base64
+     * encoding on text-to-image, search, or chat turns.
+     */
+    private String resolveAnalysisImageBase64(ChatRequest request, TaskPlan plan) {
         String uploaded = extractImageBase64(request);
         if (uploaded != null && !uploaded.isBlank()) return uploaded;
+        if (!planNeedsVisionDownload(plan)) return null;
         List<Long> references = request.referencePictureIds();
         if (references == null || references.isEmpty()) return null;
         try {
@@ -879,6 +903,13 @@ public class ChatServiceImpl implements ChatService {
             log.warn("[SelectedRef] 无法读取参考图用于分析 errorType={}", error.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private static boolean planNeedsVisionDownload(TaskPlan plan) {
+        if (plan == null) return false;
+        if (plan.taskType() == TaskType.IMAGE_ANALYSIS) return true;
+        return plan.steps() != null && plan.steps().stream()
+                .anyMatch(step -> "analyzeImage".equals(step.toolName()));
     }
 
     private void appendReferenceMetadata(StringBuilder sb, GalleryPicture picture) {

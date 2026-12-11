@@ -76,7 +76,12 @@ public class PgVectorIndexService implements VectorIndexService {
             var current=pictures.findByIds(docs.stream().map(this::extractPictureId).filter(java.util.Objects::nonNull).distinct().toList())
                     .stream().collect(java.util.stream.Collectors.toMap(com.zzp.aiagent.model.entity.GalleryPicture::id,p->p));
             return docs.stream()
-                    .filter(doc->{var p=current.get(extractPictureId(doc));return p!=null && java.util.Objects.equals(p.resourceVersion(),doc.getMetadata().get("resourceVersion"));})
+                    .filter(doc -> {
+                        var p = current.get(extractPictureId(doc));
+                        Object metaVer = doc.getMetadata().get("resourceVersion");
+                        return p != null && metaVer != null
+                                && java.util.Objects.equals(String.valueOf(p.resourceVersion()), String.valueOf(metaVer));
+                    })
                     .map(doc -> {
                         Long pictureId = extractPictureId(doc);
                         return new VectorSearchHit(pictureId, (double) doc.getScore(), metadata(current.get(pictureId)));
@@ -118,6 +123,15 @@ public class PgVectorIndexService implements VectorIndexService {
         String docId = doc.getId();
         if (docId != null && docId.startsWith("pic-")) {
             try { return Long.parseLong(docId.substring(4)); } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
+    private static Long toLong(Object val) {
+        if (val instanceof Long l) return l;
+        if (val instanceof Number n) return n.longValue();
+        if (val instanceof String s) {
+            try { return Long.parseLong(s.trim()); } catch (NumberFormatException ignored) {}
         }
         return null;
     }
