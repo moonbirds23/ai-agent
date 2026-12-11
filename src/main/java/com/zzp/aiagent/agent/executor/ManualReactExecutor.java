@@ -9,6 +9,7 @@ import com.zzp.aiagent.agent.task.TaskStep;
 import com.zzp.aiagent.agent.task.ToolExecutionRecord;
 import com.zzp.aiagent.tool.ToolExecutionContext;
 import com.zzp.aiagent.tool.ToolExecutor;
+import com.zzp.aiagent.tool.ToolProgressContext;
 import com.zzp.aiagent.observability.AgentObservationKeys;
 import com.zzp.aiagent.observability.AgentObservationNames;
 import com.zzp.aiagent.observability.AgentTelemetry;
@@ -30,12 +31,20 @@ public class ManualReactExecutor implements AgentExecutor {
     private final TaskLedger taskLedger;
     private final ToolExecutor toolExecutor;
     private final AgentTelemetry telemetry;
+    private final ToolProgressContext progress;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ManualReactExecutor(TaskLedger taskLedger, ToolExecutor toolExecutor,
-                               AgentTelemetry telemetry) {
+                               AgentTelemetry telemetry, ToolProgressContext progress) {
         this.taskLedger = taskLedger;
         this.toolExecutor = toolExecutor;
         this.telemetry = telemetry;
+        this.progress = progress;
+    }
+
+    /** Compatibility constructor for isolated executor tests. */
+    public ManualReactExecutor(TaskLedger taskLedger, ToolExecutor toolExecutor, AgentTelemetry telemetry) {
+        this(taskLedger, toolExecutor, telemetry, new ToolProgressContext());
     }
 
     @Override
@@ -60,6 +69,7 @@ public class ManualReactExecutor implements AgentExecutor {
                         .stop();
                 log.warn("[ManualReact] skipping step {}, dependencies not met", step.code());
                 taskLedger.failStep(turnId, step.code(), "Dependencies not satisfied");
+                progress.manualStepFailed(turnId, step.code(), "依赖步骤未完成");
                 if (step.required()) {
                     return new AgentResult(AgentState.ERROR,
                             "Required step '" + step.code() + "' blocked by failed dependency", null);
@@ -69,9 +79,11 @@ public class ManualReactExecutor implements AgentExecutor {
 
             try (var ignored = stepObservation.openScope()) {
                 taskLedger.startStep(turnId, step.code());
+                progress.manualStepStarted(turnId, step.code(), step.description());
                 log.info("[ManualReact] executing step {}", step.code());
                 if (step.toolName() == null) {
                     taskLedger.completeStep(turnId, step.code(), null);
+                    progress.manualStepCompleted(turnId, step.code(), step.description());
                     stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "success");
                     continue;
                 }
@@ -124,6 +136,7 @@ public class ManualReactExecutor implements AgentExecutor {
                     throw new IllegalStateException(record.errorMessage());
                 }
                 taskLedger.completeStep(turnId, step.code(), record);
+                progress.manualStepCompleted(turnId, step.code(), step.description());
                 executionContext.record(step.code(), record);
                 output.append(formatStepResult(step, record)).append("\n");
                 stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "success");
@@ -131,6 +144,7 @@ public class ManualReactExecutor implements AgentExecutor {
                 stepObservation.lowCardinality(AgentObservationKeys.Low.OUTCOME, "error").error(e);
                 log.error("[ManualReact] step {} failed: {}", step.code(), e.getMessage());
                 taskLedger.failStep(turnId, step.code(), e.getMessage());
+                progress.manualStepFailed(turnId, step.code(), "步骤执行失败");
                 if (step.required()) {
                     return new AgentResult(AgentState.ERROR,
                             "Step '" + step.code() + "' failed: " + e.getMessage(), null);

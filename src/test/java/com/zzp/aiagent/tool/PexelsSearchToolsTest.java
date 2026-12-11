@@ -47,6 +47,8 @@ class PexelsSearchToolsTest {
 
     @Mock
     private GalleryService galleryService;
+    @Mock
+    private com.zzp.aiagent.core.ExternalImageService externalImages;
 
     @Mock
     private ToolProgressContext progressContext;
@@ -86,7 +88,7 @@ class PexelsSearchToolsTest {
     @BeforeEach
     void setUp() {
         mcpProperties = new McpIntegrationProperties("local");
-        tools = new PexelsSearchTools(pexelsPhotoService, galleryService, progressContext,
+        tools = new PexelsSearchTools(pexelsPhotoService, externalImages, progressContext,
                 taskLedger, imageRetrievalGateway, mcpProperties);
     }
 

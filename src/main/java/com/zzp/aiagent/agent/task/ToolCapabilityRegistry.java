@@ -19,12 +19,10 @@ public class ToolCapabilityRegistry {
             entry("listStyleTemplates", true, true),
             entry("pexelsSearchPhotos", true, true),
             entry("pexelsCuratedPhotos", true, true),
-            entry("pexelsSearchAndImport", true, false),
             entry("pexelsGetPhoto", true, false),
             entry("webSearch", true, false),
             entry("webFetch", true, false),
             entry("imageSearch", true, false),
-            entry("searchAndDownload", true, false),
             entry("downloadImage", true, false),
             entry("importImage", true, false),
             entry("manageFavorite", true, false)

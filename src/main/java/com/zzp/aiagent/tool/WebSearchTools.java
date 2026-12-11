@@ -206,8 +206,8 @@ public class WebSearchTools {
                   Use when the user asks to find, browse, or show similar photos/images/materials on the web. \
                   Search results are displayed by the system through a structured image_candidates event. \
                   Do not invent placeholder image links. If no candidates are returned, tell the user \
-                  no displayable images were found. If the user wants to collect or download images \
-                  into the gallery, use searchAndDownload.""")
+                  no displayable images were found. Searching never saves or analyzes candidates. \
+                  The user must choose a candidate in the UI before it is imported into the gallery.""")
     public String imageSearch(
             @ToolParam(required = true,
                        description = "Image search query, e.g. 'mountain lake landscape photography'")
@@ -349,11 +349,11 @@ public class WebSearchTools {
 
     // ── 搜索 + 自动下载 ──────────────────────────────────────────────
 
-    @Tool(name = "searchAndDownload",
-          description = """
-                  Search Bing Images and automatically download matching image candidates into the gallery. \
-                  Use when the user explicitly wants to collect/download reference images. \
-                  For browsing image candidates without saving, use imageSearch.""")
+    /*
+     * Intentionally not exposed as an AI @Tool.
+     * Search is preview-only: gallery writes must come from the user's explicit candidate-card action.
+     * The method remains for compatibility tests and controlled maintenance calls.
+     */
     public String searchAndDownload(
             @ToolParam(required = true,
                        description = "Image search query, e.g. 'cyberpunk city concept art'")

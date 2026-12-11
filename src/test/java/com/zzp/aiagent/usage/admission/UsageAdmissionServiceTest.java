@@ -64,6 +64,23 @@ class UsageAdmissionServiceTest {
     }
 
     @Test
+    void nestedActionReusesOuterUserConcurrencyButKeepsRateAndProviderLimits() {
+        UsageAdmissionService service = service(properties(true));
+        when(limiter.acquireNestedAdmission(anyList(), eq(NOW), eq(7), eq(3), anyString()))
+                .thenReturn(new RedisRateLimiter.AdmissionScriptResult(1, NOW + 45_000));
+
+        AdmissionLease lease = service.acquireNested(request(true));
+
+        assertThat(lease.allowed()).isTrue();
+        assertThat(lease.userLeaseKey()).isNull();
+        verify(limiter).acquireNestedAdmission(anyList(), eq(NOW), eq(7), eq(3), eq(lease.leaseMember()));
+
+        assertThat(service.release(lease)).isTrue();
+        verify(limiter).releaseNestedAdmission(lease.providerLeaseKey(), lease.leaseMember());
+        verify(limiter, never()).releaseAdmission(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void paidRequestFailsClosedWhenRedisIsUnavailable() {
         UsageAdmissionService service = service(properties(true));
         when(limiter.acquireAdmission(anyList(), anyLong(), anyLongAsInt(), anyLongAsInt(),

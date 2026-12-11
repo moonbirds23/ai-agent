@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -39,6 +40,7 @@ public class PexelsPhotoServiceImpl implements PexelsPhotoService {
     private static final String BASE_URL = "https://api.pexels.com/v1";
     private static final Pattern RATE_LIMIT_PATTERN =
             Pattern.compile("(\\d+)\\s*requests?\\s*(?:per|/|this)\\s*(month|hour|day|minute)", Pattern.CASE_INSENSITIVE);
+    private static final int MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
     private final HttpClient httpClient;
     private final PexelsProperties props;
@@ -51,7 +53,7 @@ public class PexelsPhotoServiceImpl implements PexelsPhotoService {
         var builder = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(props.connectTimeoutSeconds() > 0
                         ? props.connectTimeoutSeconds() : 10))
-                .followRedirects(HttpClient.Redirect.NORMAL);
+                .followRedirects(HttpClient.Redirect.NEVER);
         if (webProps.hasProxy()) {
             builder.proxy(ProxySelector.of(
                     new InetSocketAddress(webProps.proxyHost(), webProps.proxyPort())));
@@ -106,22 +108,35 @@ public class PexelsPhotoServiceImpl implements PexelsPhotoService {
     @Override
     public byte[] downloadPhoto(String imageUrl) {
         try {
-            // SSRF protection — validate URL before connecting
             URI uri = urlValidator.validate(imageUrl);
-            HttpRequest request = HttpRequest.newBuilder(uri)
-                    .timeout(Duration.ofSeconds(props.readTimeoutSeconds() > 0
-                            ? props.readTimeoutSeconds() : 30))
-                    .header("Accept", "image/*")
-                    .GET()
-                    .build();
-            HttpResponse<InputStream> resp = httpClient.send(request,
-                    HttpResponse.BodyHandlers.ofInputStream());
-            int status = resp.statusCode();
-            ThrowUtils.throwIf(status < 200 || status >= 300,
-                    ErrorCode.WEB_FETCH_FAILED, "Pexels download HTTP " + status);
-            try (InputStream is = resp.body()) {
-                return is.readAllBytes();
+            for (int redirects = 0; redirects <= 3; redirects++) {
+                HttpRequest request = HttpRequest.newBuilder(uri)
+                        .timeout(Duration.ofSeconds(props.readTimeoutSeconds() > 0
+                                ? props.readTimeoutSeconds() : 30))
+                        .header("Accept", "image/*").GET().build();
+                HttpResponse<InputStream> resp = httpClient.send(request,HttpResponse.BodyHandlers.ofInputStream());
+                int status=resp.statusCode();
+                if(status>=300 && status<400){
+                    try(InputStream ignored=resp.body()){
+                        String location=resp.headers().firstValue("Location").orElse("");
+                        ThrowUtils.throwIf(location.isBlank() || redirects==3,ErrorCode.WEB_FETCH_FAILED,"Pexels 重定向无效");
+                        // Validate every hop; a trusted CDN must not redirect into a private network.
+                        uri=urlValidator.validate(uri.resolve(location).toString());
+                        continue;
+                    }
+                }
+                ThrowUtils.throwIf(status < 200 || status >= 300,ErrorCode.WEB_FETCH_FAILED,"Pexels download HTTP " + status);
+                String contentType=resp.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+                ThrowUtils.throwIf(!contentType.startsWith("image/"),ErrorCode.IMAGE_FORMAT_INVALID,"Pexels 返回的不是图片");
+                long length=resp.headers().firstValueAsLong("Content-Length").orElse(-1);
+                ThrowUtils.throwIf(length>MAX_IMAGE_BYTES,ErrorCode.IMAGE_TOO_LARGE);
+                try (InputStream is = resp.body()) {
+                    byte[] bytes=is.readNBytes(MAX_IMAGE_BYTES+1);
+                    ThrowUtils.throwIf(bytes.length>MAX_IMAGE_BYTES,ErrorCode.IMAGE_TOO_LARGE);
+                    return bytes;
+                }
             }
+            throw new BusinessException(ErrorCode.WEB_FETCH_FAILED,"Pexels 重定向过多");
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {

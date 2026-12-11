@@ -44,7 +44,7 @@ public class UsageSecondaryActionService {
         long userId=UserExecutionContext.requireFreshUserId();
         UsageProperties.Policy policy=properties.policy(action);
         String leaseId="turn:"+turn.id()+":"+action.name();
-        AdmissionLease lease=admission.acquire(new AdmissionRequest(userId,action,policy.getProvider(),policy.getModel(),leaseId,true));
+        AdmissionLease lease=admission.acquireNested(new AdmissionRequest(userId,action,policy.getProvider(),policy.getModel(),leaseId,true));
         if(!lease.allowed()) throw limited(lease);
         UsageReservation reservation;
         try{reservation=reservations.reserveForTurn(turn.id(),action);}

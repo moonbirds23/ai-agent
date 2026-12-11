@@ -1,0 +1,89 @@
+{
+  "status": "review_draft",
+  "capturedAt": "2026-07-30T21:23:29+08:00",
+  "environment": {
+    "profile": "local",
+    "mocked": false,
+    "traceBackend": "Jaeger in-memory",
+    "metricsBackend": "Prometheus",
+    "dashboard": "Grafana"
+  },
+  "traces": [
+    {
+      "scenario": "rag_image_generation",
+      "traceId": "ca56958ab60f5ded538da748bb7062ac",
+      "chatId": "github-trace-rag-image-20260730",
+      "spanCount": 25,
+      "agentDurationMs": 51071.31,
+      "outcome": "success",
+      "taskType": "image_generation",
+      "rag": {
+        "path": "EMPTY",
+        "empty": true,
+        "candidateCount": 0,
+        "selectedCount": 0,
+        "referenceMode": "style"
+      },
+      "keySpans": [
+        ["agent.planner", 20078.60],
+        ["agent.rag", 8123.81],
+        ["agent.rag.rewrite", 7756.88],
+        ["agent.rag.retrieve", 336.62],
+        ["embedding embedding-2", 288.38],
+        ["agent.rag.rerank", 0.35],
+        ["agent.rag.pack", 0.65],
+        ["agent.executor", 22809.02],
+        ["tool_call generate-image", 8723.95],
+        ["agent.verifier", 4.79],
+        ["agent.memory.write", 18.99]
+      ]
+    },
+    {
+      "scenario": "mcp_image_search",
+      "traceId": "a3cf1640504a0c6e6daf152efd7a73cd",
+      "chatId": "github-trace-mcp-20260730",
+      "spanCount": 18,
+      "agentDurationMs": 31508.18,
+      "outcome": "success",
+      "taskType": "web_image_search",
+      "mcp": {
+        "toolName": "pexelsSearchPhotos",
+        "transport": "sse",
+        "outcome": "success",
+        "toolCallId": "78904da5d251d82f"
+      },
+      "keySpans": [
+        ["agent.planner", 10015.48],
+        ["agent.executor", 21482.01],
+        ["tool_call pexels-search-photos", 1714.59],
+        ["agent.mcp.call", 1703.46],
+        ["agent.verifier", 0.23],
+        ["agent.memory.write", 4.10]
+      ]
+    },
+    {
+      "scenario": "streaming_chat",
+      "traceId": "a8e77c8c676769eac38c72685545c3bb",
+      "chatId": "github-trace-stream-20260730",
+      "spanCount": 16,
+      "agentDurationMs": 3114.11,
+      "httpDurationMs": 3145.43,
+      "timeToFirstTokenMs": 1369.97,
+      "outcome": "success",
+      "taskType": "chat",
+      "keySpans": [
+        ["agent.planner", 1.29],
+        ["agent.executor", 3073.37],
+        ["chat glm-4-flash", 3025.49],
+        ["agent.verifier", 0.31],
+        ["agent.memory.write", 3.59]
+      ]
+    }
+  ],
+  "privacyCheck": {
+    "canary": "TRACE_DEMO_CANARY_20260730",
+    "jaegerMatches": 0,
+    "applicationLogMatches": 0,
+    "mcpLogMatches": 0
+  }
+}

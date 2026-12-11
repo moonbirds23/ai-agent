@@ -156,7 +156,7 @@ class ImageCreationServiceIntegrationTest {
                 "tokenhub", "hy-image-v3", "NOT_SENT", "RESERVED", true);
 
         when(reservations.findByTurnAction(any(), any())).thenReturn(Optional.empty());
-        when(admission.acquire(any())).thenReturn(allowedLease());
+        when(admission.acquireNested(any())).thenReturn(allowedLease());
         when(reservations.reserveForTurn(any(), any())).thenReturn(reservation);
 
         when(pictures.authorize(any())).thenReturn(List.of(picture(MINE), picture(MINE_2), picture(FOREIGN_PRIVATE)));
@@ -375,7 +375,7 @@ class ImageCreationServiceIntegrationTest {
     @Test
     @DisplayName("命题4 准入拒绝 QUOTA_EXCEEDED → proceed() 不执行、供应商零调用、不留下预占行")
     void quotaExceededNeverExecutesTheProviderCall() {
-        when(admission.acquire(any())).thenReturn(
+        when(admission.acquireNested(any())).thenReturn(
                 new AdmissionLease(AdmissionDecision.DISABLED, "lease", 0, 0, null, null, null));
 
         assertRejected(() -> service.create(command()), ErrorCode.QUOTA_EXCEEDED);
@@ -393,7 +393,7 @@ class ImageCreationServiceIntegrationTest {
     @Test
     @DisplayName("命题4 准入依赖不可用 DEPENDENCY_UNAVAILABLE → 稳定错误码，供应商零调用")
     void dependencyUnavailableNeverExecutesTheProviderCall() {
-        when(admission.acquire(any())).thenReturn(
+        when(admission.acquireNested(any())).thenReturn(
                 new AdmissionLease(AdmissionDecision.DEPENDENCY_UNAVAILABLE, "lease", 0, 0, null, null, null));
 
         assertRejected(() -> service.create(command()), ErrorCode.DEPENDENCY_UNAVAILABLE);
@@ -510,7 +510,7 @@ class ImageCreationServiceIntegrationTest {
         verify(reservations, times(1)).settle(reservation, null, null, null, true);
         verify(reservations, never()).markUnknown(any(), anyString());
         verify(reservations, never()).release(any(), anyString());
-        verify(admission, times(1)).acquire(any());
+        verify(admission, times(1)).acquireNested(any());
     }
 
     @Test

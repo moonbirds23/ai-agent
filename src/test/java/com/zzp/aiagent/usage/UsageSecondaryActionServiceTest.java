@@ -35,7 +35,7 @@ class UsageSecondaryActionServiceTest {
         reservation=new UsageReservation(2,7,UUID.randomUUID(),turnId,"key",UsageAction.TEXT_TO_IMAGE,
                 1,60_000,"zhipu","cogview-4","NOT_SENT","RESERVED",true);
         when(reservations.findByTurnAction(turnId,UsageAction.TEXT_TO_IMAGE)).thenReturn(Optional.empty());
-        when(admission.acquire(any())).thenReturn(new AdmissionLease(AdmissionDecision.ALLOWED,"lease",
+        when(admission.acquireNested(any())).thenReturn(new AdmissionLease(AdmissionDecision.ALLOWED,"lease",
                 System.currentTimeMillis()+1000,0,"u","p","m"));
         when(reservations.reserveForTurn(turnId,UsageAction.TEXT_TO_IMAGE)).thenReturn(reservation);
     }
@@ -44,7 +44,7 @@ class UsageSecondaryActionServiceTest {
     @Test void createsAndSettlesSecondaryReservationImmediatelyAroundProvider(){
         assertThat(service.execute(UsageAction.TEXT_TO_IMAGE,()->"image")).isEqualTo("image");
         var order=inOrder(admission,reservations);
-        order.verify(admission).acquire(any());order.verify(reservations).reserveForTurn(turnId,UsageAction.TEXT_TO_IMAGE);
+        order.verify(admission).acquireNested(any());order.verify(reservations).reserveForTurn(turnId,UsageAction.TEXT_TO_IMAGE);
         order.verify(reservations).markAccepted(reservation);order.verify(reservations).markSucceeded(reservation);
         order.verify(reservations).settle(reservation,null,null,null,true);order.verify(admission).release(any());
     }
@@ -65,7 +65,7 @@ class UsageSecondaryActionServiceTest {
     }
 
     @Test void rejectedAdmissionNeverCreatesReservationOrCallsProvider(){
-        when(admission.acquire(any())).thenReturn(new AdmissionLease(AdmissionDecision.RATE_LIMITED,"lease",0,
+        when(admission.acquireNested(any())).thenReturn(new AdmissionLease(AdmissionDecision.RATE_LIMITED,"lease",0,
                 System.currentTimeMillis()+1000,null,null,null));
         var called=new AtomicBoolean();
         assertThatThrownBy(()->service.execute(UsageAction.TEXT_TO_IMAGE,()->{called.set(true);return "bad";}))

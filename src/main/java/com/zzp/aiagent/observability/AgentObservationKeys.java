@@ -43,6 +43,9 @@ public final class AgentObservationKeys {
         public static final String ESTIMATED_COST = "agent.cost.estimated";
         public static final String COST_CURRENCY = "agent.cost.currency";
         public static final String PRICING_VERSION = "agent.cost.pricing_version";
+        public static final String EVAL_RUN_ID = "agent.eval.run_id";
+        public static final String EVAL_CASE_ID = "agent.eval.case_id";
+        public static final String EVAL_ATTEMPT = "agent.eval.attempt";
 
         private High() {
         }

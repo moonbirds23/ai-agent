@@ -19,6 +19,8 @@ import com.zzp.aiagent.service.StyleTemplateService;
 import com.zzp.aiagent.service.VisionAnalysisService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -185,7 +187,9 @@ public class BackendToolExecutor implements ToolExecutor {
         output.put("savedToGallery", savedPicture != null);
         progressContext.recordGeneratedImage(turnId, new ImageGeneratedEventVO(
                 deliveredImageUrl, deliveredImageBase64, prompt, result.revisedPrompt(),
-                style, dimensions, result.metadata()));
+                style, dimensions, result.metadata(),
+                savedPicture != null ? savedPicture.id() : null,
+                savedPicture != null));
         return ToolExecutionRecord.success(turnId, "generateImage",
                 Map.of("prompt", prompt, "style", style, "dimensions", dimensions),
                 output, ToolExecutionRecord.IMAGE_GENERATED);
@@ -243,10 +247,11 @@ public class BackendToolExecutor implements ToolExecutor {
 
     private String buildGenerationPrompt(Map<String, Object> input, ToolExecutionContext context) {
         String requested = stringValue(input.get("prompt"));
-        if (!requested.isBlank() && requested.chars().allMatch(c -> c < 128)) {
+        boolean continuation = isContinuationInstruction(context.input().userText());
+        if (!continuation && !requested.isBlank() && requested.chars().allMatch(c -> c < 128)) {
             return requested;
         }
-        StringBuilder source = new StringBuilder(context.input().userText());
+        StringBuilder source = new StringBuilder(generationPromptSource(context.input()));
         if (context.input().executionContext() != null && !context.input().executionContext().isBlank()) {
             source.append("\nReference context:\n").append(context.input().executionContext());
         }
@@ -262,17 +267,42 @@ public class BackendToolExecutor implements ToolExecutor {
         return generated != null && !generated.isBlank() ? generated.strip() : context.input().userText();
     }
 
+    static String generationPromptSource(com.zzp.aiagent.agent.executor.AgentInput input) {
+        String current = safe(input.userText()).strip();
+        if (!isContinuationInstruction(current)) return current;
+
+        String previous = input.memoryMessages().stream()
+                .filter(message -> message.getMessageType() == MessageType.USER)
+                .map(Message::getText)
+                .filter(text -> text != null && !text.isBlank())
+                .filter(text -> !isContinuationInstruction(text))
+                .reduce((first, second) -> second)
+                .orElse("");
+        if (previous.isBlank()) return current;
+        return "Original image request:\n" + previous.strip()
+                + "\nFollow-up instruction:\n" + current
+                + "\nPreserve the original subject and constraints unless the follow-up explicitly changes them.";
+    }
+
+    static boolean isContinuationInstruction(String value) {
+        if (value == null) return false;
+        String text = value.strip().toLowerCase();
+        if (text.length() > 24) return false;
+        return containsAny(text,
+                "继续", "重新生成", "再生成", "再来一张", "重试", "换一张", "是的", "好的",
+                "continue", "regenerate", "try again", "another one", "yes");
+    }
+
     private static String pictureSummary(GalleryPicture picture) {
         return "[ID:" + picture.id() + "] " + safe(picture.name()) + " "
                 + safe(picture.introduction()) + " tags=" + picture.tags();
     }
 
     private static ImageCandidateVO toCandidate(PexelsPhoto photo) {
-        String displayUrl = photo.src().medium() != null && !photo.src().medium().isBlank()
-                ? photo.src().medium() : photo.src().large();
+        String displayUrl = "/api/v1/ai/external-images/PEXELS/"+photo.id()+"/content";
         String title = photo.alt() != null && !photo.alt().isBlank()
                 ? photo.alt() : photo.photographer() + " photo";
-        return new ImageCandidateVO(title, displayUrl, photo.url(), "pexels", 1.0);
+        return new ImageCandidateVO(title, displayUrl, photo.url(), "pexels", 1.0,"PEXELS",photo.id());
     }
 
     private static String resolveStyle(Map<String, Object> input, String userText) {

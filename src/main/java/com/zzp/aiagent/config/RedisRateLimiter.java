@@ -118,8 +118,50 @@ public class RedisRateLimiter {
             return removedUser + removedProvider
             """;
 
+    /**
+     * A paid action nested inside an already admitted turn reuses the turn's user-concurrency
+     * slot. It still consumes its own action rate limit and provider/model concurrency slot.
+     */
+    private static final String NESTED_ADMISSION_ACQUIRE_LUA = """
+            local rateKey = KEYS[1]
+            local providerLeaseKey = KEYS[2]
+            local now = tonumber(ARGV[1])
+            local windowMs = tonumber(ARGV[2])
+            local leaseTtlMs = tonumber(ARGV[3])
+            local actionLimit = tonumber(ARGV[4])
+            local providerLimit = tonumber(ARGV[5])
+            local leaseMember = ARGV[6]
+            local expiresAt = now + leaseTtlMs
+
+            redis.call('ZREMRANGEBYSCORE', rateKey, '-inf', now - windowMs)
+            redis.call('ZREMRANGEBYSCORE', providerLeaseKey, '-inf', now)
+
+            if redis.call('ZSCORE', providerLeaseKey, leaseMember) then
+                return {1, tonumber(redis.call('ZSCORE', providerLeaseKey, leaseMember))}
+            end
+
+            local rateCount = redis.call('ZCARD', rateKey)
+            if rateCount >= actionLimit then
+                local oldest = redis.call('ZRANGE', rateKey, 0, 0, 'WITHSCORES')
+                return {2, tonumber(oldest[2]) + windowMs}
+            end
+
+            local providerCount = redis.call('ZCARD', providerLeaseKey)
+            if providerCount >= providerLimit then
+                local oldest = redis.call('ZRANGE', providerLeaseKey, 0, 0, 'WITHSCORES')
+                return {4, tonumber(oldest[2])}
+            end
+
+            redis.call('ZADD', rateKey, now, leaseMember)
+            redis.call('PEXPIRE', rateKey, windowMs * 2)
+            redis.call('ZADD', providerLeaseKey, expiresAt, leaseMember)
+            redis.call('PEXPIRE', providerLeaseKey, leaseTtlMs * 2)
+            return {1, expiresAt}
+            """;
+
     private final DefaultRedisScript<Long> script;
     private final DefaultRedisScript<List> admissionAcquireScript;
+    private final DefaultRedisScript<List> nestedAdmissionAcquireScript;
     private final DefaultRedisScript<Long> admissionReleaseScript;
 
     public RedisRateLimiter(StringRedisTemplate redis, RateLimitProperties properties) {
@@ -127,6 +169,7 @@ public class RedisRateLimiter {
         this.properties = properties;
         this.script = new DefaultRedisScript<>(LUA_SCRIPT, Long.class);
         this.admissionAcquireScript = new DefaultRedisScript<>(ADMISSION_ACQUIRE_LUA, List.class);
+        this.nestedAdmissionAcquireScript = new DefaultRedisScript<>(NESTED_ADMISSION_ACQUIRE_LUA, List.class);
         this.admissionReleaseScript = new DefaultRedisScript<>(ADMISSION_RELEASE_LUA, Long.class);
     }
 
@@ -180,6 +223,26 @@ public class RedisRateLimiter {
     public void releaseAdmission(String userLeaseKey, String providerLeaseKey,
                                  String leaseMember) {
         redis.execute(admissionReleaseScript, List.of(userLeaseKey, providerLeaseKey), leaseMember);
+    }
+
+    public AdmissionScriptResult acquireNestedAdmission(List<String> keys, long nowMillis,
+                                                         int actionLimit, int providerLimit,
+                                                         String leaseMember) {
+        List<?> result = redis.execute(nestedAdmissionAcquireScript, keys,
+                String.valueOf(nowMillis),
+                String.valueOf(properties.windowMs()),
+                String.valueOf(properties.admissionLeaseTtlMs()),
+                String.valueOf(actionLimit),
+                String.valueOf(providerLimit),
+                leaseMember);
+        if (result == null || result.size() < 2) {
+            throw new IllegalStateException("Redis nested admission script returned no result");
+        }
+        return new AdmissionScriptResult(number(result.get(0)), number(result.get(1)));
+    }
+
+    public void releaseNestedAdmission(String providerLeaseKey, String leaseMember) {
+        redis.opsForZSet().remove(providerLeaseKey, leaseMember);
     }
 
     private static long number(Object value) {

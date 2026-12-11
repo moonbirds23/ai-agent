@@ -313,7 +313,9 @@ public class GalleryAgentTools {
                     result.revisedPrompt(),
                     effectiveStyle,
                     effectiveDimensions,
-                    result.metadata()
+                    result.metadata(),
+                    savedPicture != null ? savedPicture.id() : null,
+                    savedPicture != null
             ));
             progressContext.done(toolContext, "generateImage", "图片生成完成");
             Map<String, Object> output = new LinkedHashMap<>();

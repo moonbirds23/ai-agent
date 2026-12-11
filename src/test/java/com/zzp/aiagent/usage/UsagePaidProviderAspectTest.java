@@ -65,6 +65,8 @@ class UsagePaidProviderAspectTest {
         when(turns.begin(eq(USER_ID), anyString(), anyString())).thenReturn(turn);
         when(admission.acquire(any())).thenReturn(new AdmissionLease(AdmissionDecision.ALLOWED, "lease",
                 System.currentTimeMillis() + 1_000, 0, "u", "p", "m"));
+        when(admission.acquireNested(any())).thenReturn(new AdmissionLease(AdmissionDecision.ALLOWED, "nested-lease",
+                System.currentTimeMillis() + 1_000, 0, null, "p", "nested-m"));
         when(reservations.reserve(any(), any(), any(), any())).thenReturn(reservation);
     }
 
@@ -204,7 +206,7 @@ class UsagePaidProviderAspectTest {
 
         verify(embedding).proceed();
         var order = inOrder(admission, reservations);
-        order.verify(admission).acquire(any());
+        order.verify(admission).acquireNested(any());
         order.verify(reservations).reserveForTurn(turnId, UsageAction.IMAGE_ANALYSIS);
         order.verify(reservations).markAccepted(reservation);
         order.verify(reservations).markSucceeded(reservation);
@@ -215,7 +217,7 @@ class UsagePaidProviderAspectTest {
     @Test void turnSecondaryReservationRejectionNeverReachesTheImageProvider() throws Throwable {
         TurnExecutionContext.set(new TurnExecutionContext(turnId, "user-7:conversation"));
         when(reservations.findByTurnAction(turnId, UsageAction.TEXT_TO_IMAGE)).thenReturn(Optional.empty());
-        when(admission.acquire(any())).thenReturn(new AdmissionLease(AdmissionDecision.PROVIDER_CONCURRENCY_LIMITED,
+        when(admission.acquireNested(any())).thenReturn(new AdmissionLease(AdmissionDecision.PROVIDER_CONCURRENCY_LIMITED,
                 "lease", 0, System.currentTimeMillis() + 1_000, null, null, null));
         ProceedingJoinPoint generate = joinPoint("image");
 

@@ -85,12 +85,58 @@ public class UsageAdmissionService {
         }
     }
 
+    /**
+     * Admit a provider call that belongs to an already admitted turn. The outer turn owns the
+     * user-concurrency lease; this nested action keeps its independent action-rate and provider
+     * concurrency checks so changing tools cannot bypass cost controls.
+     */
+    public AdmissionLease acquireNested(AdmissionRequest request) {
+        validate(request);
+        if (!properties.usageAdmissionEnabled()) return unavailable(request, AdmissionDecision.DISABLED);
+
+        String action = request.action().name();
+        String provider = normalize(request.provider());
+        String model = normalize(request.model());
+        int actionLimit = configuredLimit(properties.actionLimits(), action, properties.defaultActionLimit());
+        int providerLimit = providerLimit(provider, model);
+        if (actionLimit <= 0 || providerLimit <= 0) return unavailable(request, AdmissionDecision.DISABLED);
+
+        String prefix = "pai:usage-admission:" + safeVersion(properties.admissionNamespaceVersion())
+                + ":" + CLUSTER_SLOT + ":";
+        String user = Long.toString(request.userId());
+        String rateKey = prefix + "rate:user:" + user + ":action:" + component(action);
+        String providerLeaseKey = prefix + "lease:provider:" + component(provider)
+                + ":model:" + component(model);
+        String member = digest(request.leaseId());
+        try {
+            RedisRateLimiter.AdmissionScriptResult result = rateLimiter.acquireNestedAdmission(
+                    List.of(rateKey, providerLeaseKey), clock.millis(), actionLimit, providerLimit, member);
+            AdmissionDecision decision = switch ((int) result.status()) {
+                case 1 -> AdmissionDecision.ALLOWED;
+                case 2 -> AdmissionDecision.RATE_LIMITED;
+                case 4 -> AdmissionDecision.PROVIDER_CONCURRENCY_LIMITED;
+                default -> AdmissionDecision.DEPENDENCY_UNAVAILABLE;
+            };
+            return new AdmissionLease(decision, request.leaseId(),
+                    decision == AdmissionDecision.ALLOWED ? result.retryAtMillis() : 0,
+                    decision == AdmissionDecision.ALLOWED ? 0 : result.retryAtMillis(),
+                    null, providerLeaseKey, member);
+        } catch (RuntimeException e) {
+            log.error("[UsageAdmission] Nested Redis acquisition failed action={} provider={} model={}",
+                    action, provider, model, e);
+            return unavailable(request, AdmissionDecision.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
     /** Release is deliberately idempotent; a missing or expired member is a successful no-op. */
     public boolean release(AdmissionLease lease) {
         if (lease == null || lease.decision() != AdmissionDecision.ALLOWED) return true;
         try {
-            rateLimiter.releaseAdmission(lease.userLeaseKey(), lease.providerLeaseKey(),
-                    lease.leaseMember());
+            if (lease.userLeaseKey() == null) {
+                rateLimiter.releaseNestedAdmission(lease.providerLeaseKey(), lease.leaseMember());
+            } else {
+                rateLimiter.releaseAdmission(lease.userLeaseKey(), lease.providerLeaseKey(), lease.leaseMember());
+            }
             return true;
         } catch (RuntimeException e) {
             // The lease TTL is the safety net. Persistent reservations must be reconciled separately.

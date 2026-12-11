@@ -27,4 +27,18 @@ class AgentExecutorRouterTest {
 
         assertThat(router.select(plan)).isSameAs(manual);
     }
+
+    @Test
+    void imageGenerationUsesBackendExecutorSoToolEvidenceIsRecorded() {
+        SpringAiAutoToolExecutor auto = mock(SpringAiAutoToolExecutor.class);
+        ManualReactExecutor manual = mock(ManualReactExecutor.class);
+        AgentExecutorRouter router = new AgentExecutorRouter(
+                auto, manual, new AgentExecutionProperties("hybrid"), new ToolCapabilityRegistry());
+        TaskPlan plan = new TaskPlan(
+                "turn-generation", TaskType.IMAGE_GENERATION, "基于参考图继续修改",
+                List.of(TaskStep.of("generate", "生成图片", true, "generateImage")),
+                true, true, false, Map.of());
+
+        assertThat(router.select(plan)).isSameAs(manual);
+    }
 }

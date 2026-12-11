@@ -9,6 +9,7 @@ import com.zzp.aiagent.service.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -18,7 +19,7 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
     private final CorePictureClient core;
     private final ObjectProvider<HybridGalleryRetriever> retriever;
     private final ImageDownloadService download;
-    private final ObjectProvider<PictureAiProfileService> profileService;
+    private final ApplicationEventPublisher events;
     @Override public GalleryPicture upload(GalleryUploadRequest request){
         String value=request.imageBase64();ThrowUtils.throwIf(value==null || value.isBlank(),ErrorCode.PARAMS_ERROR);
         String mime="image/png";int comma=value.indexOf(',');
@@ -114,7 +115,6 @@ public class CoreGalleryService implements GalleryService,GalleryPictureReposito
         return core.request("/internal/v1/pictures/catalog","POST",body);
     }
     private void indexAfterSave(GalleryPicture picture,byte[] bytes,String mime){
-        try { profileService.getObject().analyzeDirect(picture,bytes,mime); }
-        catch (RuntimeException failure) { org.slf4j.LoggerFactory.getLogger(getClass()).warn("[CoreGallery] 图片已保存但画像索引失败 pictureId={}",picture.id(),failure); }
+        events.publishEvent(new com.zzp.aiagent.event.GalleryPictureSavedEvent(picture,bytes,mime,null));
     }
 }

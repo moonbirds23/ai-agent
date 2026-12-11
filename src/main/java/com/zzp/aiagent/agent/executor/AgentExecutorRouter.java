@@ -40,7 +40,11 @@ public class AgentExecutorRouter {
 
     private static boolean requiresDeterministicExecution(TaskPlan plan) {
         if (plan == null) return false;
-        return plan.taskType() == TaskType.CREATIVE_WORKFLOW
+        // Image generation is a side effect. Do not let the chat model decide
+        // whether to call it: an IMAGE_GENERATION plan must produce a ledger
+        // record that the verifier can later validate.
+        return plan.requiresGeneration()
+                || plan.taskType() == TaskType.CREATIVE_WORKFLOW
                 || plan.taskType() == TaskType.IMAGE_ANALYSIS
                 || plan.steps().stream().anyMatch(step ->
                 step.required() && step.dependsOn() != null && !step.dependsOn().isEmpty());

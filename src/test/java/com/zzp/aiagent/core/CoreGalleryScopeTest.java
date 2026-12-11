@@ -6,6 +6,7 @@ import com.zzp.aiagent.service.ImageDownloadService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,7 @@ class CoreGalleryScopeTest {
     @SuppressWarnings("unchecked")
     private static CoreGalleryService service(CorePictureClient core) {
         return new CoreGalleryService(core, mock(ObjectProvider.class),
-                mock(ImageDownloadService.class), mock(ObjectProvider.class));
+                mock(ImageDownloadService.class), mock(ApplicationEventPublisher.class));
     }
 
     private static void stubEmptyCatalog(CorePictureClient core) {

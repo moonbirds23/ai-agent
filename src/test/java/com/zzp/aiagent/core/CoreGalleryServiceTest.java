@@ -8,6 +8,7 @@ import com.zzp.aiagent.security.*;
 import com.zzp.aiagent.service.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -17,9 +18,8 @@ class CoreGalleryServiceTest {
     @SuppressWarnings("unchecked")
     @Test void generatedBytesUseRealFormatAndTurnScopedIdempotencyKey(){
         var core=mock(CorePictureClient.class);var retriever=mock(ObjectProvider.class);var download=mock(ImageDownloadService.class);
-        var profile=mock(ObjectProvider.class);
-        when(profile.getObject()).thenReturn(mock(PictureAiProfileService.class));
-        var service=new CoreGalleryService(core,retriever,download,profile);
+        var events=mock(ApplicationEventPublisher.class);
+        var service=new CoreGalleryService(core,retriever,download,events);
         byte[] png=new byte[]{(byte)0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,1};
         var saved=GalleryPicture.forUpload("saved",null,null,List.of(),png.length,1,1,1,"png","AI_GENERATED","MAIN","h");
         when(core.upload(any(),anyString(),anyString(),eq(true),anyString(),anyMap())).thenReturn(saved);
@@ -32,11 +32,14 @@ class CoreGalleryServiceTest {
         verify(core).upload(argThat(actual->Arrays.equals(actual,png)),eq("image/png"),eq("name"),eq(true),
                 eq("turn:"+turn+":generated"),argThat(provenance -> turn.toString().equals(provenance.get("turnId"))
                         && conversation.toString().equals(provenance.get("conversationId"))));
+        verify(events).publishEvent((Object) argThat((Object event) ->
+                event instanceof com.zzp.aiagent.event.GalleryPictureSavedEvent savedEvent
+                        && savedEvent.picture().equals(saved)));
     }
 
     @SuppressWarnings("unchecked")
     @Test void contentTypeHeaderCannotDisguiseNonImageBytes(){
-        var core=mock(CorePictureClient.class);var service=new CoreGalleryService(core,mock(ObjectProvider.class),mock(ImageDownloadService.class),mock(ObjectProvider.class));
+        var core=mock(CorePictureClient.class);var service=new CoreGalleryService(core,mock(ObjectProvider.class),mock(ImageDownloadService.class),mock(ApplicationEventPublisher.class));
         var request=new com.zzp.aiagent.domain.gallery.GalleryUploadRequest(Base64.getEncoder().encodeToString("not an image".getBytes()),"bad",null,null,List.of(),null,"MAIN");
         assertThatThrownBy(()->service.upload(request)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(core);

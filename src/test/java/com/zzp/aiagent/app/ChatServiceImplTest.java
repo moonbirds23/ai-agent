@@ -16,6 +16,7 @@ import com.zzp.aiagent.memory.MemoryContextBuilder;
 import com.zzp.aiagent.memory.MemoryWriter;
 import com.zzp.aiagent.model.dto.chat.ChatRequest;
 import com.zzp.aiagent.model.vo.ChatResponseVO;
+import com.zzp.aiagent.model.vo.StreamEventVO;
 import com.zzp.aiagent.observability.AgentObservabilityProperties;
 import com.zzp.aiagent.observability.AgentObservationKeys;
 import com.zzp.aiagent.observability.AgentObservationNames;
@@ -40,10 +41,14 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.tck.TestObservationRegistry;
 import io.micrometer.tracing.Tracer;
 import reactor.core.publisher.Flux;
+import reactor.core.Disposable;
 import reactor.test.StepVerifier;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -62,6 +67,7 @@ class ChatServiceImplTest {
     private SimpleMeterRegistry meterRegistry;
     private RagService ragService;
     private TaskLedger ledger;
+    private ToolProgressContext progressContext;
 
     @BeforeEach
     void setUp() {
@@ -70,7 +76,7 @@ class ChatServiceImplTest {
         ChatMediaService mediaService = mock(ChatMediaService.class);
         ConversationLimitService limitService = mock(ConversationLimitService.class);
         CurrentImageContext imageContext = new CurrentImageContext();
-        ToolProgressContext progressContext = new ToolProgressContext();
+        progressContext = new ToolProgressContext();
         ledger = new TaskLedger();
         workflowEngine = mock(WorkflowEngine.class);
         MemoryContextBuilder memoryContextBuilder = mock(MemoryContextBuilder.class);
@@ -230,6 +236,49 @@ class ChatServiceImplTest {
         observationRegistry.assertThat()
                 .hasNumberOfObservationsWithNameEqualTo(AgentObservationNames.TURN, 1)
                 .hasAnObservationWithAKeyValue(AgentObservationKeys.Low.OUTCOME, "cancelled");
+    }
+
+    @Test
+    void manualStreamDeliversStepStartedBeforeBlockingExecutionCompletes() throws Exception {
+        CountDownLatch allowExecutionToFinish = new CountDownLatch(1);
+        CountDownLatch stepStartedReceived = new CountDownLatch(1);
+        CountDownLatch streamCompleted = new CountDownLatch(1);
+        List<StreamEventVO> events = new CopyOnWriteArrayList<>();
+
+        when(workflowEngine.isManualExecution(any(TaskPlan.class))).thenReturn(true);
+        when(workflowEngine.execute(any(AgentExecutor.class), any(), any(TaskPlan.class))).thenAnswer(invocation -> {
+            TaskPlan plan = invocation.getArgument(2);
+            progressContext.manualStepStarted(plan.turnId(), "generate", "正在生成图片");
+            if (!allowExecutionToFinish.await(2, TimeUnit.SECONDS)) {
+                return new AgentResult(AgentState.ERROR, "测试等待超时", null);
+            }
+            progressContext.manualStepCompleted(plan.turnId(), "generate", "图片生成完成");
+            return new AgentResult(AgentState.FINISHED, "图片已生成。", null);
+        });
+
+        Disposable subscription = chatService.chatStream(
+                        new ChatRequest("生成图片", null, null, null, null), "manual-stream")
+                .subscribe(event -> {
+                    events.add(event);
+                    if ("task_step_started".equals(event.type())) {
+                        stepStartedReceived.countDown();
+                    }
+                }, ignored -> streamCompleted.countDown(), streamCompleted::countDown);
+
+        try {
+            assertThat(stepStartedReceived.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(events).extracting(StreamEventVO::type)
+                    .contains("task_step_started")
+                    .doesNotContain("done");
+
+            allowExecutionToFinish.countDown();
+            assertThat(streamCompleted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(events).extracting(StreamEventVO::type)
+                    .containsSubsequence("task_step_started", "task_step_completed", "done");
+        } finally {
+            allowExecutionToFinish.countDown();
+            subscription.dispose();
+        }
     }
 
     private static ChatClientResponse response(String text) {
